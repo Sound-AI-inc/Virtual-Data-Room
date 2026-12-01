@@ -73,12 +73,16 @@ const pdfjsPath = path.dirname(require.resolve('pdfjs-dist/package.json'));
 app.use('/vendor/pdfjs', express.static(path.join(pdfjsPath, 'legacy', 'build'), { maxAge: '1h', index: false }));
 app.use('/vendor/pdfjs/web', express.static(path.join(pdfjsPath, 'legacy', 'web'), { maxAge: '1h', index: false }));
 
-// Static frontend SPA
-app.use(express.static(path.join(__dirname, '..', 'public'), { index: 'index.html', maxAge: 0 }));
+// Static frontend SPA — serves Vite-built assets from dist/client in production,
+// falls back to public/ in development
+const clientDir = path.join(__dirname, '..', 'dist', 'client');
+const publicDir = path.join(__dirname, '..', 'public');
+const staticDir = config.isProd && fs.existsSync(clientDir) ? clientDir : publicDir;
+app.use(express.static(staticDir, { index: 'index.html', maxAge: 0 }));
 
 // SPA fallback (client-side routes)
 app.get(/^\/(?!api\/|vendor\/).*/, (req, res) => {
-  res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+  res.sendFile(path.join(staticDir, 'index.html'));
 });
 
 // Central error handler — never leak internals
