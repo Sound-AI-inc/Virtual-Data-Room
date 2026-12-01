@@ -1,0 +1,48 @@
+version: "3.9"
+# Production deployment: PostgreSQL + VDR app behind TLS (see README for nginx).
+# Secrets are injected via environment, never baked into images.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: vdr
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in deployment secret}
+      POSTGRES_DB: vdr
+    volumes:
+      - vdr_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vdr"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  vdr:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 8443
+      HOST: 0.0.0.0
+      BASE_URL: ${BASE_URL:?https://vdr.soundai.example}
+      TRUST_PROXY: "true"
+      DATABASE_URL: postgres://vdr:${POSTGRES_PASSWORD:?set in deployment secret}@db:5432/vdr
+      SESSION_SECRET: ${SESSION_SECRET:?64 hex chars}
+      FILE_ENCRYPTION_KEY: ${FILE_ENCRYPTION_KEY:?64 hex chars}
+      VDR_INITIAL_ADMIN_PASSWORD: ${VDR_INITIAL_ADMIN_PASSWORD:?deployment secret}
+      COOKIE_SECURE: "true"
+      SMTP_URL: ${SMTP_URL:-}
+      MAIL_FROM: ${MAIL_FROM:-SoundAI VDR <no-reply@soundai.example>}
+      AV_SCAN_COMMAND: ${AV_SCAN_COMMAND:-}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-104857600}
+    volumes:
+      - vdr_files:/app/storage/files
+    expose:
+      - "8443"
+    restart: unless-stopped
+
+volumes:
+  vdr_db:
+  vdr_files:
