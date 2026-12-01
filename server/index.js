@@ -93,9 +93,33 @@ app.use((err, req, res, next) => {
   res.status(err.status || 500).json({ error: config.isProd ? 'Internal server error.' : err.message });
 });
 
+// Lazy DB initialization — runs on first request, also under Vercel serverless
+// (where require.main !== module so main() never fires).
+let dbReady = null;
+function ensureDb() {
+  if (!dbReady) {
+    dbReady = (async () => {
+      await db.init();
+      await require('./db/seed').seed();
+      console.log('[db] initialized');
+    })();
+  }
+  return dbReady;
+}
+
+// Ensure DB is ready before any API route (health check excluded — no DB needed).
+app.use('/api', async (req, res, next) => {
+  if (req.path === '/api/health') return next();
+  try {
+    await ensureDb();
+    next();
+  } catch (e) {
+    next(e);
+  }
+});
+
 async function main() {
-  await db.init();
-  await require('./db/seed').seed();
+  await ensureDb();
   const port = config.port;
   if (config.isProd && !config.baseUrl.startsWith('https://')) {
     console.warn('[warn] NODE_ENV=production but BASE_URL is not HTTPS — the VDR requires HTTPS in production (terminate TLS at a reverse proxy).');
