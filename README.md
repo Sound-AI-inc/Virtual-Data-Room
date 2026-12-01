@@ -44,7 +44,7 @@ Dockerfile              Production image
 - **Frontend:** single-page app (vanilla JS, hash-routed) served by the backend; PDF preview via locally-served pdf.js with per-page watermark overlay, zoom, page navigation and in-document search.
 - **Backend:** Node.js + Express, API-first. All authorization decisions are server-side; the UI only mirrors them.
 - **Database:** PostgreSQL in production (`DATABASE_URL`), SQLite for local dev. Same SQL via a thin adapter (`?` placeholders rewritten to `$n` for pg).
-- **Storage:** files are stored **outside the web root** under random keys, **encrypted at rest (AES-256-GCM)**. Clients only ever receive short-lived (5–10 min) HMAC-signed URLs (`/api/documents/file/:doc/:ver/:mode?token=…`) that are re-authorized against the live session on every request. Raw storage paths are never exposed. The storage layer (`services/storage.js`) is isolated and can be swapped for S3/GCS/Azure private buckets.
+- **Storage:** files are **encrypted at rest (AES-256-GCM)** under random keys. The application stores them on disk outside the web root by default, or in PostgreSQL with `STORAGE_BACKEND=postgres`. Clients receive short-lived HMAC-signed URLs and the backend re-authorizes the session on each request.
 
 ## Quick start (local)
 
@@ -66,7 +66,28 @@ Run the security test suite (starts from a fresh DB):
 VDR_INITIAL_ADMIN_PASSWORD='...' bash scripts/e2e-test.sh   # 49 checks
 ```
 
-## Production deployment
+## Vercel container deployment
+
+In **Project Settings → Environment Variables**, add these values to the Production or Preview environment used by the deployment.
+
+| Variable | Value |
+| --- | --- |
+| `SESSION_SECRET` | A stable random secret of at least 32 characters |
+| `FILE_ENCRYPTION_KEY` | A stable 32-byte key encoded as 64 hex characters. Keep the existing key for existing documents. |
+| `VDR_INITIAL_ADMIN_PASSWORD` | Strong temporary password for a fresh database. Remove it after the admin completes the first password change. |
+| `BASE_URL` | The public HTTPS origin used in invitation and reset links, without a trailing slash |
+| `DATABASE_URL` | Managed PostgreSQL connection URL with the provider's TLS settings and a role that can create the application tables |
+| `STORAGE_BACKEND` | `postgres`, to persist encrypted documents independently of any container |
+| `SMTP_URL`, `MAIL_FROM` | SMTP connection URL and verified sender for invitations and password resets |
+| `TRUST_PROXY` | `true` when requests reach the container through one trusted proxy hop that sets the forwarded client IP |
+
+Generate each new cryptographic secret independently with `openssl rand -hex 32`. Put values in Vercel runtime environment variables. The container listens on the injected `PORT`, with `8443` as the fallback. Uploaded files are staged in the system temp directory. Keep Preview on a separate database when it uses a different URL or test data.
+
+Redeploy after saving runtime variables. Check that `GET /api/health` returns HTTP 200 and `"ok":true`, log in, then upload and download a disposable PDF. Set `MAX_UPLOAD_BYTES` below the deployment's request limit, allowing for multipart overhead. Confirm download size limits too before accepting real documents. PostgreSQL mode reads each stored file into memory and is intended for bounded document sizes. Back up the database and preserve the encryption key in the secret manager.
+
+Transferring existing files requires a separate migration. The PostgreSQL backend can read older filesystem documents if their original volume is mounted at `STORAGE_DIR`. If the new host has no volume, migrate those files and verify them before switching traffic.
+
+## Production deployment with Docker Compose
 
 ```bash
 # 1. provision secrets in your secret manager and export them:
@@ -74,9 +95,11 @@ export SESSION_SECRET=$(node -e "console.log(require('crypto').randomBytes(32).t
 export FILE_ENCRYPTION_KEY=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")
 export VDR_INITIAL_ADMIN_PASSWORD='...one-time-secret...'
 export POSTGRES_PASSWORD='...'
+# Use the same database password, percent-encoded here if it contains URL delimiters.
+export DATABASE_URL='postgres://vdr:...@db:5432/vdr'
 export BASE_URL='https://vdr.soundai.example'
 # 2. start postgres + app
-docker compose up -d
+docker compose up -d --build --wait
 # 3. terminate TLS at nginx / Caddy in front of the app (see below); set TRUST_PROXY=true
 ```
 
@@ -92,7 +115,7 @@ server {
 }
 ```
 
-Recommended hardening: set `AV_SCAN_COMMAND="clamscan --quiet <file>"`, `SMTP_URL=...`, `COOKIE_SECURE=true`, `NODE_ENV=production`, run the DB on a private network, and restrict `/storage` and `/data` with OS permissions.
+Compose persists the database and the encrypted files in separate volumes. Back up both volumes and preserve the encryption key. Configure `SMTP_URL` to send invitations and reset links. To configure malware scanning, provide a scanner executable in the app container and set `AV_SCAN_COMMAND`.
 
 ## Roles
 
@@ -116,7 +139,7 @@ Recommended hardening: set `AV_SCAN_COMMAND="clamscan --quiet <file>"`, `SMTP_UR
 
 ## Environment variables
 
-See [`.env.example`](.env.example) for the full, commented list. Required: `SESSION_SECRET`, `FILE_ENCRYPTION_KEY`, `VDR_INITIAL_ADMIN_PASSWORD`. Production additionally: `DATABASE_URL`, `BASE_URL` (https), `SMTP_URL`, `AV_SCAN_COMMAND`.
+See [`.env.example`](.env.example) for the full list and the deployment sections above for required settings.
 
 ## Default VDR structure
 

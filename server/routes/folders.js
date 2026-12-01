@@ -48,10 +48,9 @@ router.post('/', requireAdmin, async (req, res) => {
   const dup = await db.queryOne(`SELECT id FROM folders WHERE COALESCE(parent_id,0) = COALESCE(?,0) AND LOWER(name) = LOWER(?) AND deleted_at IS NULL`,
     [parent ? parent.id : null, name.trim()]);
   if (dup) return res.status(409).json({ error: 'A folder with this name already exists here.' });
-  const result = await db.query(
-    `INSERT INTO folders (name, parent_id, path, description, created_by) VALUES (?, ?, ?, ?, ?)`,
+  const folder = await db.queryOne(
+    `INSERT INTO folders (name, parent_id, path, description, created_by) VALUES (?, ?, ?, ?, ?) RETURNING *`,
     [name.trim(), parent ? parent.id : null, path, String(description || '').slice(0, 1000), req.user.id]);
-  const folder = await db.queryOne(`SELECT * FROM folders WHERE id = ?`, [result.lastID]);
   await audit(req, req.user, 'folder_created', { targetType: 'folder', targetId: folder.id, targetName: folder.name, details: { path: folder.path } });
   res.status(201).json({ folder });
 });

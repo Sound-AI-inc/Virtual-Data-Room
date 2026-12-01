@@ -32,7 +32,7 @@ router.post('/', async (req, res) => {
   await db.query(
     `INSERT INTO permissions (user_id, folder_id, document_id, level, granted_by) VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(user_id, COALESCE(folder_id,0), COALESCE(document_id,0))
-     DO UPDATE SET level = excluded.level, granted_by = excluded.granted_by, updated_at = datetime('now')`,
+     DO UPDATE SET level = excluded.level, granted_by = excluded.granted_by, updated_at = CURRENT_TIMESTAMP`,
     [userId, folderId ? +folderId : null, documentId ? +documentId : null, level, req.user.id]);
   await audit(req, req.user, 'permission_changed', {
     targetType, targetId, targetName,

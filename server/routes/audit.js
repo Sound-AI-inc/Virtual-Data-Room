@@ -61,9 +61,9 @@ router.get('/analytics', requireAdmin, async (req, res) => {
        COUNT(*) FILTER (WHERE a.action = 'document_downloaded') AS downloads
      FROM audit_logs a JOIN documents d ON d.id = a.target_id AND a.target_type = 'document'
      JOIN folders f ON f.id = d.folder_id
-     WHERE a.ts >= ? GROUP BY d.folder_id, f.name, f.path ORDER BY previews + downloads DESC LIMIT 10`, [since]);
+     WHERE a.ts >= ? GROUP BY d.folder_id, f.name, f.path ORDER BY COUNT(*) DESC LIMIT 10`, [since]);
   const daily = await db.query(
-    `SELECT substr(ts,1,10) AS day,
+    `SELECT substr(CAST(ts AS TEXT),1,10) AS day,
        COUNT(*) FILTER (WHERE action = 'document_preview') AS previews,
        COUNT(*) FILTER (WHERE action = 'document_downloaded') AS downloads,
        COUNT(*) FILTER (WHERE action = 'login') AS logins

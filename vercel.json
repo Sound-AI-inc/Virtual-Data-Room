@@ -1,18 +1,15 @@
 {
   "version": 2,
   "builds": [
-    { "src": "server/index.js", "use": "@vercel/node" }
+    {
+      "src": "server/index.js",
+      "use": "@vercel/node",
+      "config": {
+        "includeFiles": ["public/**", "server/db/*.sql", "node_modules/pdfjs-dist/legacy/**"]
+      }
+    }
   ],
   "routes": [
-    { "src": "/api/(.*)", "dest": "/server/index.js" },
     { "src": "/(.*)", "dest": "/server/index.js" }
-  ],
-  "env": {
-    "SESSION_SECRET": "@session_secret",
-    "FILE_ENCRYPTION_KEY": "@file_encryption_key",
-    "VDR_INITIAL_ADMIN_PASSWORD": "@vdr_initial_admin_password",
-    "DATABASE_URL": "@database_url",
-    "BASE_URL": "@base_url",
-    "NODE_ENV": "@node_env"
-  }
+  ]
 }

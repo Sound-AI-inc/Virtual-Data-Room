@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!server/
+!server/**
+!public/
+!public/**
+!client/
+!client/**

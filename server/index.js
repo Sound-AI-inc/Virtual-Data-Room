@@ -26,11 +26,7 @@ const adminRoutes = require('./routes/admin');
 const dashboardRoutes = require('./routes/dashboard');
 
 const app = express();
-// The VDR always runs behind a TLS-terminating reverse proxy (e2b preview,
-// nginx/ALB in production). Trust it so req.secure / req.protocol reflect the
-// original client-facing HTTPS scheme, which drives SameSite=None cookie attrs
-// needed for cross-site iframe embedding.
-app.set('trust proxy', true);
+app.set('trust proxy', config.trustProxy ? 1 : false);
 app.disable('x-powered-by');
 
 // Express 4 does not forward async rejections to the error handler — patch the
@@ -47,16 +43,44 @@ Layer.prototype.handle_request = function (req, res, next) {
   } catch (err) { next(err); }
 };
 
+// The exported handler initializes the database before its first API request.
+let dbReady;
+function ensureDb() {
+  if (!dbReady) {
+    dbReady = db.init(require('./db/seed').seed).catch(error => {
+      dbReady = null;
+      throw error;
+    });
+  }
+  return dbReady;
+}
+
 app.use(securityHeaders);
+app.get('/api/health', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    await ensureDb();
+    await db.queryOne('SELECT 1 AS ok');
+    res.json({ ok: true, service: 'soundai-vdr', env: config.env, time: new Date().toISOString() });
+  } catch (error) {
+    console.error('[health] Database unavailable:', error.code || error.message);
+    res.status(503).json({ ok: false, service: 'soundai-vdr' });
+  }
+});
+app.use('/api', async (req, res, next) => {
+  try {
+    await ensureDb();
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(cookieParser());
 app.use(apiLimiter);
 app.use(loadSession);
 app.use(csrfProtection);
-
-// Health check (no auth)
-app.get('/api/health', (req, res) => res.json({ ok: true, service: 'soundai-vdr', env: config.env, time: new Date().toISOString() }));
 
 // API routes
 app.use('/api/auth', authRoutes);
@@ -93,39 +117,11 @@ app.use((err, req, res, next) => {
   res.status(err.status || 500).json({ error: config.isProd ? 'Internal server error.' : err.message });
 });
 
-// Lazy DB initialization — runs on first request, also under Vercel serverless
-// (where require.main !== module so main() never fires).
-let dbReady = null;
-function ensureDb() {
-  if (!dbReady) {
-    dbReady = (async () => {
-      await db.init();
-      await require('./db/seed').seed();
-      console.log('[db] initialized');
-    })();
-  }
-  return dbReady;
-}
-
-// Ensure DB is ready before any API route (health check excluded — no DB needed).
-app.use('/api', async (req, res, next) => {
-  if (req.path === '/api/health') return next();
-  try {
-    await ensureDb();
-    next();
-  } catch (e) {
-    next(e);
-  }
-});
-
 async function main() {
   await ensureDb();
   const port = config.port;
-  if (config.isProd && !config.baseUrl.startsWith('https://')) {
-    console.warn('[warn] NODE_ENV=production but BASE_URL is not HTTPS — the VDR requires HTTPS in production (terminate TLS at a reverse proxy).');
-  }
   app.listen(port, config.host, () => {
-    console.log(`[soundai-vdr] listening on ${config.isProd ? 'https' : 'http'}://${config.host}:${port} (env=${config.env})`);
+    console.log(`[soundai-vdr] listening on http://${config.host}:${port} (env=${config.env})`);
   });
 }
 

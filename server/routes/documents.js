@@ -2,6 +2,8 @@
 const express = require('express');
 const path = require('path');
 const fs = require('fs');
+const { pipeline } = require('stream/promises');
+const { buffer } = require('stream/consumers');
 const multer = require('multer');
 const config = require('../config');
 const db = require('../db');
@@ -76,6 +78,7 @@ router.post('/upload', requireAdmin, (req, res) => {
       if (err.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: `File exceeds the ${Math.round(config.maxUploadBytes / 1024 / 1024)} MB limit.` });
       return res.status(400).json({ error: 'Upload failed: ' + err.message });
     }
+    let storageKey, versionWritten;
     try {
       const { name, description, note, tags } = req.body || {};
       const folderId = parseInt(req.body.folderId, 10);
@@ -86,53 +89,61 @@ router.post('/upload', requireAdmin, (req, res) => {
       if (!folder) return res.status(404).json({ error: 'Folder not found.' });
 
       const v = validateFile(req.file);
-      if (!v.ok) { fs.unlink(req.file.path, () => {}); return res.status(400).json({ error: v.error }); }
+      if (!v.ok) return res.status(400).json({ error: v.error });
 
       // Malware-scanning integration point
       const clean = await storage.scanFile(req.file.path);
       if (!clean) {
-        fs.unlink(req.file.path, () => {});
         await audit(req, req.user, 'upload_rejected', { targetType: 'document', result: 'failure', details: { reason: 'malware_scan', file: req.file.originalname } });
         return res.status(422).json({ error: 'File failed the malware scan and was rejected.' });
       }
 
-      const { storageKey, size, sha256 } = await storage.encryptAndStore(req.file.path);
-      fs.unlink(req.file.path, () => {});
-
       const docName = isNonEmptyString(name, 300) ? name.trim() : path.basename(req.file.originalname);
-
-      let doc, versionNumber = 1, isNew = false;
-      if (documentId && isInt(documentId)) {
-        doc = await getDocOr404(documentId);
-        if (!doc) return res.status(404).json({ error: 'Document not found.' });
-        if (doc.folder_id !== folderId) return res.status(400).json({ error: 'Document belongs to a different folder.' });
-        const max = await db.queryOne(`SELECT MAX(version_number) AS m FROM document_versions WHERE document_id = ?`, [doc.id]);
-        versionNumber = (max && max.m ? max.m : 0) + 1;
-      } else {
-        isNew = true;
-        const r = await db.query(
-          `INSERT INTO documents (folder_id, name, description, mime_type, size_bytes, uploaded_by, original_name)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [folderId, docName, String(description || '').slice(0, 2000), v.mime, size, req.user.id, req.file.originalname]);
-        doc = await db.queryOne(`SELECT * FROM documents WHERE id = ?`, [r.lastID]);
-      }
-
-      const vr = await db.query(
-        `INSERT INTO document_versions (document_id, version_number, storage_key, size_bytes, checksum_sha256, uploaded_by, note)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [doc.id, versionNumber, storageKey, size, sha256, req.user.id, String(note || '').slice(0, 500)]);
-      await db.query(`UPDATE documents SET current_version_id = ?, size_bytes = ?, updated_at = ? WHERE id = ?`,
-        [vr.lastID, size, new Date().toISOString(), doc.id]);
-
-      // tags
-      if (tags) {
-        const tagList = String(tags).split(',').map(t => t.trim().toLowerCase()).filter(Boolean).slice(0, 20);
-        for (const t of tagList) {
-          await db.query(`INSERT INTO tags (name) VALUES (?) ON CONFLICT(name) DO NOTHING`, [t]);
-          const tag = await db.queryOne(`SELECT id FROM tags WHERE name = ?`, [t]);
-          if (tag) await db.query(`INSERT INTO document_tags (document_id, tag_id) VALUES (?, ?) ON CONFLICT DO NOTHING`, [doc.id, tag.id]);
+      const isNew = !isInt(documentId);
+      const persist = async conn => {
+        let doc, versionNumber = 1;
+        if (!isNew) {
+          const lock = db.isPg() ? ' FOR UPDATE' : '';
+          doc = await conn.queryOne('SELECT * FROM documents WHERE id = ? AND deleted_at IS NULL' + lock, [documentId]);
+          if (!doc) throw Object.assign(new Error('Document not found.'), { status: 404 });
+          if (doc.folder_id !== folderId) {
+            throw Object.assign(new Error('Document belongs to a different folder.'), { status: 400 });
+          }
+          const { max } = await conn.queryOne('SELECT MAX(version_number) AS max FROM document_versions WHERE document_id = ?', [doc.id]);
+          versionNumber = (max || 0) + 1;
         }
-      }
+        const stored = await storage.encryptAndStore(req.file.path, conn);
+        storageKey = stored.storageKey;
+        const { size, sha256 } = stored;
+
+        if (isNew) {
+          doc = await conn.queryOne(
+            `INSERT INTO documents (folder_id, name, description, mime_type, size_bytes, uploaded_by, original_name)
+             VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+            [folderId, docName, String(description || '').slice(0, 2000), v.mime, size, req.user.id, req.file.originalname]);
+        }
+
+        const version = await conn.queryOne(
+          `INSERT INTO document_versions (document_id, version_number, storage_key, size_bytes, checksum_sha256, uploaded_by, note)
+           VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+          [doc.id, versionNumber, storageKey, size, sha256, req.user.id, String(note || '').slice(0, 500)]);
+        versionWritten = !db.isPg();
+        await conn.query(
+          'UPDATE documents SET current_version_id = ?, size_bytes = ?, updated_at = ? WHERE id = ?',
+          [version.id, size, new Date().toISOString(), doc.id]);
+
+        if (tags) {
+          const tagList = String(tags).split(',').map(t => t.trim().toLowerCase()).filter(Boolean).slice(0, 20);
+          for (const t of tagList) {
+            await conn.query('INSERT INTO tags (name) VALUES (?) ON CONFLICT(name) DO NOTHING', [t]);
+            const tag = await conn.queryOne('SELECT id FROM tags WHERE name = ?', [t]);
+            await conn.query('INSERT INTO document_tags (document_id, tag_id) VALUES (?, ?) ON CONFLICT DO NOTHING', [doc.id, tag.id]);
+          }
+        }
+        return { doc, versionNumber, size, sha256 };
+      };
+      const { doc, versionNumber, size, sha256 } = db.isPg() ? await db.tx(persist) : await persist(db);
+      versionWritten = true;
 
       await audit(req, req.user, isNew ? 'document_uploaded' : 'document_version_created', {
         targetType: 'document', targetId: doc.id, targetName: doc.name,
@@ -141,8 +152,16 @@ router.post('/upload', requireAdmin, (req, res) => {
       const fresh = await getDocOr404(doc.id);
       res.status(201).json({ document: { ...fresh, effective: 'full', current_version: versionNumber } });
     } catch (e) {
+      // A lost PostgreSQL connection can leave the commit outcome unknown.
+      // Preserve volume files so a committed version still has its content.
+      if (storageKey && !versionWritten && !db.isPg()) {
+        await storage.deleteStored(storageKey).catch(error => console.error('[upload] Storage cleanup failed:', error.code));
+      }
+      if (e.status === 404 || e.status === 400) return res.status(e.status).json({ error: e.message });
       console.error('[upload]', e);
       res.status(500).json({ error: 'Upload failed.' });
+    } finally {
+      if (req.file) fs.unlink(req.file.path, () => {});
     }
   });
 });
@@ -169,7 +188,7 @@ router.patch('/:id', requireAdmin, async (req, res) => {
 });
 
 router.delete('/:id', requireAdmin, async (req, res) => {
-  const doc = await getDocOr404(req.params.id);
+  const doc = await db.queryOne('SELECT * FROM documents WHERE id = ?', [+req.params.id]);
   if (!doc) return res.status(404).json({ error: 'Document not found.' });
   const versions = await db.query(`SELECT * FROM document_versions WHERE document_id = ?`, [doc.id]);
   await db.query(`UPDATE documents SET deleted_at = ? WHERE id = ?`, [new Date().toISOString(), doc.id]);
@@ -251,21 +270,15 @@ router.get('/file/:docId/:versionId/:mode', async (req, res) => {
   if (mode === 'preview') {
     await audit(req, req.user, 'document_preview', { targetType: 'document', targetId: doc.id, targetName: doc.name, details: { version: version.version_number } });
     res.setHeader('Content-Type', doc.mime_type);
-    return storage.decryptStream(version.storage_key).pipe(res);
+    return pipeline(await storage.decryptStream(version.storage_key), res);
   }
 
   // download — audit + optional server-side watermark for PDFs
   await audit(req, req.user, 'document_downloaded', { targetType: 'document', targetId: doc.id, targetName: doc.name, details: { version: version.version_number, watermarked: cfg.enabled && doc.mime_type === 'application/pdf' } });
   if (cfg.enabled && doc.mime_type === 'application/pdf') {
-    const chunks = [];
-    await new Promise((resolve, reject) => {
-      storage.decryptStream(version.storage_key)
-        .on('data', c => chunks.push(c))
-        .on('end', resolve)
-        .on('error', reject);
-    });
+    const plaintext = await buffer(await storage.decryptStream(version.storage_key));
     try {
-      const stamped = await watermark.stampPdf(Buffer.concat(chunks), watermark.watermarkLines(cfg, req.user), cfg.opacity);
+      const stamped = await watermark.stampPdf(plaintext, watermark.watermarkLines(cfg, req.user), cfg.opacity);
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Length', stamped.length);
       return res.end(stamped);
@@ -275,7 +288,7 @@ router.get('/file/:docId/:versionId/:mode', async (req, res) => {
     }
   }
   res.setHeader('Content-Type', doc.mime_type || 'application/octet-stream');
-  storage.decryptStream(version.storage_key).pipe(res);
+  await pipeline(await storage.decryptStream(version.storage_key), res);
 });
 
 module.exports = router;

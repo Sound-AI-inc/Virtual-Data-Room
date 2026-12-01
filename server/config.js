@@ -3,9 +3,9 @@
  * Central configuration. ALL secrets come from environment variables.
  * Nothing secret is ever hard-coded here.
  */
-const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 
 // Minimal .env loader (dev convenience): real deployments inject env vars via
 // the secret store and never rely on a .env file. Existing env wins.
@@ -14,20 +14,12 @@ const fs = require('fs');
     const file = path.join(__dirname, '..', '.env');
     if (!fs.existsSync(file)) return;
     for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
-      const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+      const m = line.trim().match(/^([A-Z0-9_]+)\s*=\s*(.*)$/);
       if (!m || line.trim().startsWith('#')) continue;
       if (process.env[m[1]] === undefined) process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
     }
   } catch { /* ignore */ }
 })();
-
-function required(name) {
-  const v = process.env[name];
-  if (!v || !v.trim()) {
-    throw new Error(`Missing required environment variable: ${name} (see .env.example)`);
-  }
-  return v.trim();
-}
 
 function optional(name, def) {
   const v = process.env[name];
@@ -40,6 +32,16 @@ function intEnv(name, def) {
 }
 
 const ROOT = path.resolve(__dirname, '..');
+const sessionSecret = optional('SESSION_SECRET');
+const fileEncryptionKey = optional('FILE_ENCRYPTION_KEY');
+const missing = [
+  !sessionSecret && 'SESSION_SECRET',
+  !fileEncryptionKey && 'FILE_ENCRYPTION_KEY',
+].filter(Boolean);
+if (missing.length) {
+  throw new Error(`Missing required environment variables: ${missing.join(', ')} (see .env.example)`);
+}
+const storageBackend = optional('STORAGE_BACKEND', 'filesystem');
 
 const config = {
   env: optional('NODE_ENV', 'development'),
@@ -50,12 +52,12 @@ const config = {
   baseUrl: optional('BASE_URL', `http://localhost:${intEnv('PORT', 8443)}`),
 
   // Session cookie signing / HMAC secret for signed file URLs. Min 32 chars.
-  sessionSecret: required('SESSION_SECRET'),
-  urlSigningSecret: optional('URL_SIGNING_SECRET', null) || required('SESSION_SECRET'),
+  sessionSecret,
+  urlSigningSecret: optional('URL_SIGNING_SECRET', sessionSecret),
 
   // AES-256 key for file encryption at rest (hex, 64 chars / 32 bytes).
   // Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
-  fileEncryptionKey: required('FILE_ENCRYPTION_KEY'),
+  fileEncryptionKey,
 
   // Initial super-admin password. NEVER committed to the repo; set via deployment secret.
   initialAdminPassword: optional('VDR_INITIAL_ADMIN_PASSWORD', null),
@@ -65,8 +67,11 @@ const config = {
   databaseUrl: optional('DATABASE_URL', null),
   sqlitePath: optional('SQLITE_PATH', path.join(ROOT, 'data', 'vdr.db')),
 
+  storageBackend,
   storageDir: optional('STORAGE_DIR', path.join(ROOT, 'storage', 'files')),
-  tempDir: optional('TEMP_DIR', path.join(ROOT, 'storage', 'tmp')),
+  tempDir: optional('TEMP_DIR', storageBackend === 'postgres'
+    ? path.join(os.tmpdir(), 'soundai-vdr-uploads')
+    : path.join(ROOT, 'storage', 'tmp')),
 
   maxUploadBytes: intEnv('MAX_UPLOAD_BYTES', 100 * 1024 * 1024), // 100 MB default
   allowedMimeTypes: (optional('ALLOWED_MIME_TYPES', '') ||
@@ -114,11 +119,27 @@ const config = {
 if (config.fileEncryptionKey.length !== 64 || !/^[0-9a-f]+$/i.test(config.fileEncryptionKey)) {
   throw new Error('FILE_ENCRYPTION_KEY must be 64 hex characters (32 bytes). Generate: node -e "console.log(require(\'crypto\').randomBytes(32).toString(\'hex\'))"');
 }
-if (config.sessionSecret.length < 32) {
-  throw new Error('SESSION_SECRET must be at least 32 characters.');
+if (config.sessionSecret.length < 32 || config.sessionSecret === 'change-me-64-hex-chars-min-32') {
+  throw new Error('SESSION_SECRET must be a random secret of at least 32 characters.');
 }
 
 config.isProd = config.env === 'production';
 config.root = ROOT;
+if (config.databaseUrl && !/^postgres(?:ql)?:\/\//i.test(config.databaseUrl)) {
+  throw new Error('DATABASE_URL must use postgres:// or postgresql://.');
+}
+if (!['filesystem', 'postgres'].includes(config.storageBackend)) {
+  throw new Error('STORAGE_BACKEND must be filesystem or postgres.');
+}
+if (config.storageBackend === 'postgres' && !config.databaseUrl) {
+  throw new Error('STORAGE_BACKEND=postgres requires DATABASE_URL.');
+}
+if (config.isProd) {
+  let baseUrl;
+  try { baseUrl = new URL(config.baseUrl); } catch { /* checked below */ }
+  if (baseUrl?.protocol !== 'https:') {
+    throw new Error('BASE_URL must be a valid HTTPS URL in production.');
+  }
+}
 
 module.exports = config;

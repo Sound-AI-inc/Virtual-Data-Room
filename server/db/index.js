@@ -14,7 +14,6 @@ const config = require('../config');
 
 let driver = null; // 'sqlite' | 'pg'
 let sqlite = null;
-let pgClient = null;
 let pgPool = null;
 
 function isPg() { return driver === 'pg'; }
@@ -41,13 +40,17 @@ function normalizeRow(row) {
   return row;
 }
 
-async function init() {
-  if (config.databaseUrl && config.databaseUrl.startsWith('postgres')) {
+async function init(seed) {
+  if (config.databaseUrl) {
     driver = 'pg';
     const { Pool } = require('pg');
-    pgPool = new Pool({ connectionString: config.databaseUrl, max: 10, ssl: config.isProd ? { rejectUnauthorized: false } : false });
-    pgClient = await pgPool.connect();
-    await runMigrationsPg();
+    pgPool = new Pool({ connectionString: config.databaseUrl, max: 5, connectionTimeoutMillis: 5000 });
+    pgPool.on('error', error => console.error('[db] idle PostgreSQL connection failed:', error.code || error.name));
+    await tx(async conn => {
+      await conn.query('SELECT pg_advisory_xact_lock(76538421)');
+      await runMigrationsPg(conn);
+      await seed(conn);
+    });
     console.log('[db] connected to PostgreSQL');
   } else {
     driver = 'sqlite';
@@ -58,15 +61,19 @@ async function init() {
     sqlite.pragma('journal_mode = WAL');
     sqlite.pragma('foreign_keys = ON');
     runMigrationsSqlite();
+    await tx(seed);
     console.log('[db] connected to SQLite at ' + config.sqlitePath);
   }
 }
 
+async function pgQuery(executor, sql, params = []) {
+  const result = await executor.query(rewriteForPg(sql), params);
+  if (Array.isArray(result)) return []; // Multi-statement schema SQL.
+  return result.rows.map(normalizeRow);
+}
+
 async function query(sql, params = []) {
-  if (driver === 'pg') {
-    const res = await pgPool.query(rewriteForPg(sql), params.map(p => (p === undefined ? null : p)));
-    return res.rows.map(normalizeRow);
-  }
+  if (isPg()) return pgQuery(pgPool, sql, params);
   const stmt = sqlite.prepare(sql);
   const isSelect = /^\s*(select|pragma|with)/i.test(sql);
   if (isSelect) return stmt.all(...normalizeParams(params)).map(normalizeRow);
@@ -75,12 +82,8 @@ async function query(sql, params = []) {
 }
 
 async function queryOne(sql, params = []) {
-  if (driver === 'pg') {
-    const res = await pgPool.query(rewriteForPg(sql), params.map(p => (p === undefined ? null : p)));
-    return res.rows[0] ? normalizeRow(res.rows[0]) : null;
-  }
-  const rows = sqlite.prepare(sql).all(...normalizeParams(params)).map(normalizeRow);
-  return rows[0] || null;
+  if (isPg()) return (await pgQuery(pgPool, sql, params))[0] || null;
+  return normalizeRow(sqlite.prepare(sql).get(...normalizeParams(params))) || null;
 }
 
 async function tx(fn) {
@@ -89,19 +92,17 @@ async function tx(fn) {
     try {
       await client.query('BEGIN');
       const res = await fn({
-        query: async (sql, params = []) => {
-          const r = await client.query(rewriteForPg(sql), params.map(p => (p === undefined ? null : p)));
-          return r.rows.map(normalizeRow);
-        },
-        queryOne: async (sql, params = []) => {
-          const r = await client.query(rewriteForPg(sql), params.map(p => (p === undefined ? null : p)));
-          return r.rows[0] ? normalizeRow(r.rows[0]) : null;
-        },
+        query: (sql, params) => pgQuery(client, sql, params),
+        queryOne: async (sql, params) => (await pgQuery(client, sql, params))[0] || null,
       });
       await client.query('COMMIT');
       return res;
     } catch (e) {
-      await client.query('ROLLBACK');
+      try {
+        await client.query('ROLLBACK');
+      } catch (rollbackError) {
+        console.error('[db] PostgreSQL rollback failed:', rollbackError.code || rollbackError.name);
+      }
       throw e;
     } finally {
       client.release();
@@ -127,11 +128,11 @@ function runMigrationsSqlite() {
   sqlite.exec(fs.readFileSync(file, 'utf8'));
 }
 
-async function runMigrationsPg() {
+async function runMigrationsPg(conn) {
   const fs = require('fs');
   const path = require('path');
   const file = path.join(__dirname, 'schema.postgres.sql');
-  await pgPool.query(fs.readFileSync(file, 'utf8'));
+  await conn.query(fs.readFileSync(file, 'utf8'));
 }
 
 module.exports = { init, query, queryOne, tx, isPg, get driver() { return driver; } };

@@ -30,7 +30,7 @@ async function loadSession(req, res, next) {
   const tokenHash = hashToken(raw);
   const sess = await db.queryOne(
     `SELECT s.*, u.* FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND s.revoked = 0`,
+     WHERE s.token_hash = ? AND s.revoked = FALSE`,
     [tokenHash]
   );
   if (!sess) {

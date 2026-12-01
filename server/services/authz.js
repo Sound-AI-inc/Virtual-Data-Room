@@ -25,9 +25,8 @@ function checkAccessWindow(user, now = new Date()) {
   if (!user) return { ok: false, reason: 'unauthenticated' };
   if (user.status === 'suspended') return { ok: false, reason: 'suspended' };
   if (user.status !== 'active') return { ok: false, reason: 'not-active' };
-  const iso = now.toISOString();
-  if (user.access_starts_at && user.access_starts_at > iso) return { ok: false, reason: 'not-yet-active' };
-  if (user.access_expires_at && user.access_expires_at <= iso) return { ok: false, reason: 'expired' };
+  if (user.access_starts_at && new Date(user.access_starts_at) > now) return { ok: false, reason: 'not-yet-active' };
+  if (user.access_expires_at && new Date(user.access_expires_at) <= now) return { ok: false, reason: 'expired' };
   return { ok: true };
 }
 

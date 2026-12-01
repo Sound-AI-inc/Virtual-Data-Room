@@ -107,6 +107,11 @@ CREATE TABLE IF NOT EXISTS document_versions (
 );
 CREATE INDEX IF NOT EXISTS idx_docver_doc ON document_versions(document_id);
 
+CREATE TABLE IF NOT EXISTS document_blobs (
+  storage_key TEXT PRIMARY KEY,
+  envelope BYTEA NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS permissions (
   id SERIAL PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

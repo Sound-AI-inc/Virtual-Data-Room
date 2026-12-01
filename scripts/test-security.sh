@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # End-to-end security checks against a running VDR instance.
-# Usage: BASE_URL=http://localhost:8443 ADMIN_PASSWORD='...' bash scripts/test-security.sh
+# Usage: BASE_URL=http://localhost:8443 VDR_INITIAL_ADMIN_PASSWORD='...' bash scripts/test-security.sh
 set -u
 BASE="${BASE_URL:-http://localhost:8443}"
 ADMIN_PW="${VDR_INITIAL_ADMIN_PASSWORD:?set VDR_INITIAL_ADMIN_PASSWORD}"
 JAR=$(mktemp)
+trap 'rm -f "$JAR"' EXIT
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "PASS: $1"; }
 bad()  { FAIL=$((FAIL+1)); echo "FAIL: $1"; }
-csrf() { grep vdr_csrf "$JAR" | awk '{print $7}'; }
+csrf() { curl -fsS "$BASE/api/auth/csrf" | node -p 'JSON.parse(require("fs").readFileSync(0)).csrfToken'; }
 
 # 0. health
 curl -s "$BASE/api/health" | grep -q '"ok":true' && ok "health endpoint" || bad "health endpoint"

@@ -11,8 +11,7 @@
  * No demo investors are created.
  */
 const config = require('../config');
-const db = require('../db');
-const { hashPassword } = require('../services/crypto');
+const { hashPassword, validatePasswordPolicy } = require('../services/crypto');
 
 const DEFAULT_FOLDERS = [
   ['01 — Corporate', [
@@ -51,10 +50,18 @@ function slug(name) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'folder';
 }
 
-async function seed() {
+async function seed(db) {
   // 1. Super admin
   const adminEmail = 'soundai.inc@gmail.com';
   const existing = await db.queryOne(`SELECT id, must_change_password FROM users WHERE email = ?`, [adminEmail]);
+  if (config.isProd && !existing && !config.initialAdminPassword) {
+    throw new Error('Set VDR_INITIAL_ADMIN_PASSWORD before initializing the Super Admin.');
+  }
+  if (config.isProd && config.initialAdminPassword && (!existing || existing.must_change_password)) {
+    if (validatePasswordPolicy(config.initialAdminPassword).length) {
+      throw new Error('VDR_INITIAL_ADMIN_PASSWORD must meet the application password policy.');
+    }
+  }
   if (!existing) {
     if (!config.initialAdminPassword) {
       console.warn('[seed] VDR_INITIAL_ADMIN_PASSWORD is not set — creating Super Admin with a random unusable password.');
@@ -64,7 +71,7 @@ async function seed() {
     const now = new Date().toISOString();
     await db.query(
       `INSERT INTO users (email, password_hash, full_name, organization, role, status, must_change_password, created_at, updated_at)
-       VALUES (?, ?, 'SoundAI Super Admin', 'SoundAI Inc.', 'SUPER_ADMIN', 'active', 1, ?, ?)`,
+       VALUES (?, ?, 'SoundAI Super Admin', 'SoundAI Inc.', 'SUPER_ADMIN', 'active', TRUE, ?, ?)`,
       [adminEmail, hashPassword(password), now, now]);
     await db.query(
       `INSERT INTO audit_logs (user_email, action, target_type, target_name, result, details)
@@ -73,7 +80,7 @@ async function seed() {
     console.log('[seed] Super Admin created: ' + adminEmail + ' (must change password on first login)');
   } else if (config.initialAdminPassword && existing.must_change_password) {
     // allow rotating the initial password via the secret while the forced-change is still pending
-    await db.query(`UPDATE users SET password_hash = ?, updated_at = ? WHERE email = ?`,
+    await db.query(`UPDATE users SET password_hash = ?, updated_at = ? WHERE email = ? AND must_change_password = TRUE`,
       [hashPassword(config.initialAdminPassword), new Date().toISOString(), adminEmail]);
     console.log('[seed] Super Admin initial password refreshed from VDR_INITIAL_ADMIN_PASSWORD');
   }
@@ -82,8 +89,7 @@ async function seed() {
   for (const [topName, children] of DEFAULT_FOLDERS) {
     let top = await db.queryOne(`SELECT * FROM folders WHERE parent_id IS NULL AND LOWER(name) = LOWER(?) AND deleted_at IS NULL`, [topName]);
     if (!top) {
-      const r = await db.query(`INSERT INTO folders (name, parent_id, path) VALUES (?, NULL, ?)`, [topName, slug(topName)]);
-      top = await db.queryOne(`SELECT * FROM folders WHERE id = ?`, [r.lastID]);
+      top = await db.queryOne(`INSERT INTO folders (name, parent_id, path) VALUES (?, NULL, ?) RETURNING *`, [topName, slug(topName)]);
       console.log('[seed] folder: ' + topName);
     }
     for (const childName of children) {

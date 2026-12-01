@@ -28,7 +28,7 @@ async function setWatermarkConfig(cfg, userId) {
   const merged = { ...DEFAULTS, ...cfg };
   await db.query(
     `INSERT INTO settings (key, value, updated_by) VALUES ('watermark', ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now'), updated_by = excluded.updated_by`,
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP, updated_by = excluded.updated_by`,
     [JSON.stringify(merged), userId]
   );
   return merged;

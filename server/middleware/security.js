@@ -116,11 +116,11 @@ async function loginAttemptKey(req, email) {
 
 async function checkLoginAllowed(req, email) {
   const { ipKey, emailKey } = await loginAttemptKey(req, email);
-  const now = new Date().toISOString();
+  const now = Date.now();
   for (const key of [ipKey, emailKey].filter(Boolean)) {
     const row = await db.queryOne(`SELECT * FROM login_attempts WHERE key = ?`, [key]);
-    if (row && row.locked_until && row.locked_until > now) {
-      const secs = Math.ceil((new Date(row.locked_until) - new Date(now)) / 1000);
+    if (row && row.locked_until && new Date(row.locked_until).getTime() > now) {
+      const secs = Math.ceil((new Date(row.locked_until).getTime() - now) / 1000);
       return { allowed: false, retryAfterSec: secs };
     }
   }

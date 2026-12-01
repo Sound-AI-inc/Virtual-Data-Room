@@ -13,14 +13,19 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { Readable } = require('stream');
 const config = require('../config');
+const db = require('../db');
 const { signPayload, verifySignedPayload, randomToken } = require('./crypto');
 
 const KEY = Buffer.from(config.fileEncryptionKey, 'hex');
 
 function ensureDirs() {
-  fs.mkdirSync(config.storageDir, { recursive: true });
-  fs.mkdirSync(config.tempDir, { recursive: true });
+  const dirs = config.storageBackend === 'filesystem' ? [config.storageDir, config.tempDir] : [config.tempDir];
+  for (const dir of dirs) {
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+  }
 }
 ensureDirs();
 
@@ -31,38 +36,69 @@ function storagePath(storageKey) {
 }
 
 /** Encrypt a buffer/file and persist it. Returns { storageKey, size, sha256 }. */
-async function encryptAndStore(srcPath) {
+async function encryptAndStore(srcPath, conn = db) {
   const data = await fs.promises.readFile(srcPath);
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', KEY, iv);
   const encrypted = Buffer.concat([cipher.update(data), cipher.final()]);
   const tag = cipher.getAuthTag();
   const storageKey = crypto.createHash('sha256').update(crypto.randomBytes(32)).digest('hex');
-  const dest = storagePath(storageKey);
-  await fs.promises.mkdir(path.dirname(dest), { recursive: true });
   // envelope: iv(12) | tag(16) | ciphertext
-  await fs.promises.writeFile(dest, Buffer.concat([iv, tag, encrypted]), { mode: 0o600 });
+  const envelope = Buffer.concat([iv, tag, encrypted]);
+  if (config.storageBackend === 'postgres') {
+    await conn.query('INSERT INTO document_blobs (storage_key, envelope) VALUES (?, ?)', [storageKey, envelope]);
+  } else {
+    const dest = storagePath(storageKey);
+    await fs.promises.mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
+    await fs.promises.writeFile(dest, envelope, { mode: 0o600 });
+  }
   const sha256 = crypto.createHash('sha256').update(data).digest('hex');
   return { storageKey, size: data.length, sha256 };
 }
 
 /** Decrypt a stored file and return a readable stream of plaintext. */
-function decryptStream(storageKey) {
-  const { Readable } = require('stream');
+function createDecipher(header) {
+  if (header.length < 28) throw new Error('Invalid encrypted document header.');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', KEY, header.subarray(0, 12));
+  decipher.setAuthTag(header.subarray(12, 28));
+  return decipher;
+}
+
+async function decryptStream(storageKey) {
+  if (config.storageBackend === 'postgres') {
+    const blob = await db.queryOne('SELECT envelope FROM document_blobs WHERE storage_key = ?', [storageKey]);
+    // Existing filesystem documents remain readable when their volume is mounted.
+    if (blob) {
+      const decipher = createDecipher(blob.envelope);
+      return Readable.from([decipher.update(blob.envelope.subarray(28)), decipher.final()]);
+    }
+  }
   const file = storagePath(storageKey);
-  const fd = fs.openSync(file, 'r');
-  const header = Buffer.alloc(28);
-  fs.readSync(fd, header, 0, 28, 0);
-  const iv = header.subarray(0, 12);
-  const tag = header.subarray(12, 28);
-  const decipher = crypto.createDecipheriv('aes-256-gcm', KEY, iv);
-  decipher.setAuthTag(tag);
-  const input = fs.createReadStream(file, { fd, start: 28 });
-  return input.pipe(decipher);
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const header = Buffer.alloc(28);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    const decipher = createDecipher(header.subarray(0, bytesRead));
+    const input = handle.createReadStream({ start: 28 });
+    input.on('error', error => decipher.destroy(error));
+    decipher.on('close', () => input.destroy());
+    return input.pipe(decipher);
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
 }
 
 async function deleteStored(storageKey) {
-  try { await fs.promises.unlink(storagePath(storageKey)); } catch { /* already gone */ }
+  if (config.storageBackend === 'postgres') {
+    const deleted = await db.queryOne('DELETE FROM document_blobs WHERE storage_key = ? RETURNING storage_key', [storageKey]);
+    if (deleted) return;
+  }
+  try {
+    await fs.promises.unlink(storagePath(storageKey));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
 }
 
 /**
@@ -94,7 +130,8 @@ async function scanFile(filePath) {
       if (err) {
         // clamscan exits 1 on virus found, 2 on error
         if (err.code === 1) return resolve(false);
-        return resolve(true); // scanner error -> fail-open only in dev; production should fail-closed via config
+        if (config.isProd) console.error('[storage] Upload scanner failed:', err.code || err.name);
+        return resolve(!config.isProd);
       }
       resolve(true);
     });

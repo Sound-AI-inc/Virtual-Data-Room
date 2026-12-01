@@ -148,7 +148,7 @@ router.post('/change-password', requireAuth, async (req, res) => {
   const errs = validatePasswordPolicy(newPassword);
   if (errs.length) return res.status(400).json({ error: errs.join(' ') });
   if (verifyPassword(newPassword, user.password_hash)) return res.status(400).json({ error: 'New password must differ from the current password.' });
-  await db.query(`UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?`,
+  await db.query(`UPDATE users SET password_hash = ?, must_change_password = FALSE, updated_at = ? WHERE id = ?`,
     [hashPassword(newPassword), new Date().toISOString(), user.id]);
   // Revoke all other sessions after a password change
   await db.query(`DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?`, [user.id, req.session.tokenHash]);
@@ -170,12 +170,14 @@ router.post('/forgot-password', async (req, res) => {
   await db.query(`INSERT INTO password_resets (user_id, token_hash, expires_at, ip) VALUES (?, ?, ?, ?)`,
     [user.id, hashToken(token), expires.toISOString(), req.ip || null]);
   const link = `${config.baseUrl}/#/reset-password?token=${encodeURIComponent(token)}`;
-  await mailer.send({
+  const delivery = await mailer.send({
     to: user.email,
     subject: 'SoundAI VDR — Password reset',
     text: `A password reset was requested for your SoundAI VDR account.\n\nOpen this link within ${config.resetTokenTtlMinutes} minutes to set a new password:\n${link}\n\nIf you did not request this, ignore this message and contact your administrator.`,
   });
-  await audit(req, { id: user.id, email: user.email }, 'password_reset_requested', { targetType: 'user', targetId: user.id, targetName: user.email });
+  await audit(req, { id: user.id, email: user.email }, 'password_reset_requested', {
+    targetType: 'user', targetId: user.id, targetName: user.email, result: delivery.delivered ? 'success' : 'failure',
+  });
   return generic;
 });
 
@@ -191,7 +193,7 @@ router.post('/reset-password', async (req, res) => {
   }
   const user = await db.queryOne(`SELECT * FROM users WHERE id = ?`, [row.user_id]);
   if (!user) return res.status(400).json({ error: 'Reset link is invalid.' });
-  await db.query(`UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?`,
+  await db.query(`UPDATE users SET password_hash = ?, must_change_password = FALSE, updated_at = ? WHERE id = ?`,
     [hashPassword(password), new Date().toISOString(), user.id]);
   await db.query(`UPDATE password_resets SET used_at = ? WHERE id = ?`, [new Date().toISOString(), row.id]);
   await db.query(`DELETE FROM sessions WHERE user_id = ?`, [user.id]);
@@ -221,12 +223,11 @@ router.post('/invite/:token/accept', async (req, res) => {
   const existing = await db.queryOne(`SELECT id FROM users WHERE email = ?`, [inv.email]);
   if (existing) return res.status(409).json({ error: 'An account already exists for this email.' });
   const now = new Date().toISOString();
-  const result = await db.query(
+  const { id: userId } = await db.queryOne(
     `INSERT INTO users (email, password_hash, full_name, organization, role, status, must_change_password, invited_at, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'active', 0, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, 'active', FALSE, ?, ?, ?, ?) RETURNING id`,
     [inv.email, hashPassword(password), isNonEmptyString(fullName, 200) ? fullName.trim() : inv.full_name,
      inv.organization, inv.role, now, inv.invited_by, now, now]);
-  const userId = result.lastID || (await db.queryOne(`SELECT id FROM users WHERE email = ?`, [inv.email])).id;
   await db.query(`UPDATE invitations SET status = 'accepted', used_at = ? WHERE id = ?`, [now, inv.id]);
   await audit(req, { id: userId, email: inv.email }, 'invitation_accepted', { targetType: 'user', targetId: userId, targetName: inv.email });
   res.status(201).json({ ok: true, userId });
@@ -235,7 +236,7 @@ router.post('/invite/:token/accept', async (req, res) => {
 /* --------------------------------- 2FA --------------------------------- */
 router.post('/2fa/setup', requireAuth, async (req, res) => {
   const secret = totp.generateSecret();
-  await db.query(`UPDATE users SET totp_secret = ?, totp_enabled = 0, updated_at = ? WHERE id = ?`,
+  await db.query(`UPDATE users SET totp_secret = ?, totp_enabled = FALSE, updated_at = ? WHERE id = ?`,
     [secret, new Date().toISOString(), req.user.id]);
   const uri = totp.otpauthUri(secret, req.user.email);
   let qr = null;
@@ -250,7 +251,7 @@ router.post('/2fa/confirm', requireAuth, async (req, res) => {
   if (!user || !user.totp_secret || !totp.verify(code, user.totp_secret)) {
     return res.status(400).json({ error: 'Invalid 2FA code.' });
   }
-  await db.query(`UPDATE users SET totp_enabled = 1, updated_at = ? WHERE id = ?`, [new Date().toISOString(), user.id]);
+  await db.query(`UPDATE users SET totp_enabled = TRUE, updated_at = ? WHERE id = ?`, [new Date().toISOString(), user.id]);
   await audit(req, req.user, '2fa_enabled', { targetType: 'user', targetId: user.id });
   res.json({ ok: true });
 });
@@ -259,7 +260,7 @@ router.post('/2fa/disable', requireAuth, async (req, res) => {
   const { password } = req.body || {};
   const user = await db.queryOne(`SELECT * FROM users WHERE id = ?`, [req.user.id]);
   if (!verifyPassword(password, user.password_hash)) return res.status(401).json({ error: 'Password is incorrect.' });
-  await db.query(`UPDATE users SET totp_secret = NULL, totp_enabled = 0, updated_at = ? WHERE id = ?`,
+  await db.query(`UPDATE users SET totp_secret = NULL, totp_enabled = FALSE, updated_at = ? WHERE id = ?`,
     [new Date().toISOString(), user.id]);
   await audit(req, req.user, '2fa_disabled', { targetType: 'user', targetId: user.id });
   res.json({ ok: true });
@@ -268,7 +269,7 @@ router.post('/2fa/disable', requireAuth, async (req, res) => {
 /* ------------------------------ sessions ------------------------------ */
 router.get('/sessions', requireAuth, async (req, res) => {
   const rows = await db.query(
-    `SELECT token_hash, created_at, last_seen_at, expires_at, ip, user_agent FROM sessions WHERE user_id = ? AND revoked = 0 ORDER BY last_seen_at DESC`,
+    `SELECT token_hash, created_at, last_seen_at, expires_at, ip, user_agent FROM sessions WHERE user_id = ? AND revoked = FALSE ORDER BY last_seen_at DESC`,
     [req.user.id]);
   res.json({ sessions: rows.map(r => ({ ...r, token_hash: undefined, current: r.token_hash === undefined ? undefined : undefined, id: r.token_hash.slice(0, 8) })) });
 });

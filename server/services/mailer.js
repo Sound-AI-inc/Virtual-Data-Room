@@ -10,17 +10,19 @@ const config = require('../config');
 
 async function send({ to, subject, text, html }) {
   if (config.smtpUrl) {
-    // Production: nodemailer with SMTP_URL. (Dependency intentionally optional;
-    // install nodemailer and set SMTP_URL in the deployment environment.)
     try {
       const nodemailer = require('nodemailer');
       const transport = nodemailer.createTransport(config.smtpUrl);
       await transport.sendMail({ from: config.mailFrom, to, subject, text, html });
       return { delivered: true };
     } catch (e) {
-      console.error('[mailer] SMTP delivery failed:', e.message);
-      return { delivered: false, error: e.message };
+      console.error('[mailer] SMTP delivery failed:', e.code || e.name);
+      return { delivered: false };
     }
+  }
+  if (config.isProd && config.storageBackend === 'postgres') {
+    console.error('[mailer] Configure SMTP_URL to send email with PostgreSQL file storage.');
+    return { delivered: false };
   }
   fs.mkdirSync(config.mailOutboxDir, { recursive: true });
   const file = path.join(config.mailOutboxDir, `${Date.now()}-${to.replace(/[^a-z0-9]/gi, '_')}.txt`);

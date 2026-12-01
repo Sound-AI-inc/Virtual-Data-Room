@@ -54,11 +54,12 @@ async function createInvitation(req, res, { email, fullName, organization, role 
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [email, fullName, organization || '', role, hashToken(token), expires.toISOString(), req.user.id]);
   const link = `${config.baseUrl}/#/accept-invite?token=${encodeURIComponent(token)}`;
-  await mailer.send({
+  const delivery = await mailer.send({
     to: email,
     subject: 'You have been invited to the SoundAI Virtual Data Room',
     text: `Hello ${fullName},\n\nYou have been invited to access the confidential SoundAI Virtual Data Room as ${role}.\n\nSet your password within ${config.inviteTokenTtlHours} hours by opening:\n${link}\n\nThis link is confidential — do not forward it. All access is logged.`,
   });
+  if (!delivery.delivered) return res.status(502).json({ error: 'Invitation email could not be delivered.' });
   await audit(req, req.user, 'user_invited', { targetType: 'user', targetName: email, details: { role, fullName, organization } });
   res.status(201).json({ ok: true, expiresAt: expires.toISOString() });
 }
@@ -81,7 +82,8 @@ router.post('/:id/resend-invitation', async (req, res) => {
   await db.query(`INSERT INTO invitations (email, full_name, organization, role, token_hash, expires_at, invited_by) VALUES (?, ?, ?, ?, ?, ?, ?)`,
     [user.email, user.full_name, user.organization, user.role, hashToken(token), expires.toISOString(), req.user.id]);
   const link = `${config.baseUrl}/#/accept-invite?token=${encodeURIComponent(token)}`;
-  await mailer.send({ to: user.email, subject: 'SoundAI VDR — Invitation (resent)', text: `Your SoundAI VDR invitation was resent.\n\nSet your password within ${config.inviteTokenTtlHours} hours:\n${link}` });
+  const delivery = await mailer.send({ to: user.email, subject: 'SoundAI VDR — Invitation (resent)', text: `Your SoundAI VDR invitation was resent.\n\nSet your password within ${config.inviteTokenTtlHours} hours:\n${link}` });
+  if (!delivery.delivered) return res.status(502).json({ error: 'Invitation email could not be delivered.' });
   await audit(req, req.user, 'invitation_resent', { targetType: 'user', targetId: user.id, targetName: user.email });
   res.json({ ok: true });
 });
