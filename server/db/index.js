@@ -44,10 +44,17 @@ async function init(seed) {
   if (config.databaseUrl) {
     driver = 'pg';
     const { Pool } = require('pg');
-    pgPool = new Pool({ connectionString: config.databaseUrl, max: 5, connectionTimeoutMillis: 5000 });
+    const schema = config.databaseSchema && `"${config.databaseSchema}"`;
+    pgPool = new Pool({
+      connectionString: config.databaseUrl,
+      max: 5,
+      connectionTimeoutMillis: 5000,
+      onConnect: schema ? client => client.query('SET search_path TO ' + schema) : undefined,
+    });
     pgPool.on('error', error => console.error('[db] idle PostgreSQL connection failed:', error.code || error.name));
     await tx(async conn => {
       await conn.query('SELECT pg_advisory_xact_lock(76538421)');
+      if (schema) await conn.query('CREATE SCHEMA IF NOT EXISTS ' + schema);
       await runMigrationsPg(conn);
       await seed(conn);
     });

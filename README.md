@@ -55,7 +55,9 @@ npm install
 npm start          # http://localhost:8443
 ```
 
-First login: `soundai.inc@gmail.com` with `VDR_INITIAL_ADMIN_PASSWORD` — you are **forced to change the password** before anything else works. The password is never in code, migrations, or git.
+Sign in as `soundai.inc@gmail.com`. Set `VDR_SUPER_ADMIN_PASSWORD` to manage the password through deployment settings and skip the first-login password change. Alternatively, `VDR_INITIAL_ADMIN_PASSWORD` bootstraps the account with a one-time password, which the admin changes on first sign-in.
+
+Under **Investors → Invite investor**, choose **Email invitation link** to let the recipient choose their password, or **Temporary password to share** to create the account immediately. The admin can regenerate the password before creating the account and copy the sign-in details after creation. The recipient changes the temporary password at first sign-in.
 
 Run the security test suite (starts from a fresh DB):
 
@@ -72,13 +74,17 @@ In **Project Settings → Environment Variables**, add these values to the Produ
 | `SESSION_SECRET` | A stable random secret of at least 32 characters |
 | `FILE_ENCRYPTION_KEY` | A stable 32-byte key encoded as 64 hex characters. Keep the existing key for existing documents. |
 | `VDR_INITIAL_ADMIN_PASSWORD` | Strong temporary password for a fresh database. Remove it after the admin completes the first password change. |
+| `VDR_SUPER_ADMIN_PASSWORD` | Managed password for the built-in Super Admin. Takes precedence over the initial password. A changed value is applied on startup and invalidates the account’s existing sessions. |
 | `BASE_URL` | The public HTTPS origin used in invitation and reset links, without a trailing slash |
 | `DATABASE_URL` | Managed PostgreSQL connection URL with the provider's TLS settings and a role that can create the application tables |
+| `DATABASE_SCHEMA` | Optional schema name. Set to `vdr` when sharing a Supabase project with another app. |
 | `STORAGE_BACKEND` | `postgres`, to persist encrypted documents independently of any container |
 | `SMTP_URL`, `MAIL_FROM` | SMTP connection URL and verified sender for invitations and password resets |
 | `TRUST_PROXY` | `true` when requests reach the container through one trusted proxy hop that sets the forwarded client IP |
 
 Generate each new cryptographic secret independently with `openssl rand -hex 32`. Put values in Vercel runtime environment variables. The container listens on the injected `PORT`, with `8443` as the fallback. Uploaded files are staged in the system temp directory. Keep Preview on a separate database when it uses a different URL or test data.
+
+In Supabase, use **Connect → Session pooler** to obtain the PostgreSQL connection URI for `DATABASE_URL`. Configure TLS as specified by the provider. The project HTTPS URL and publishable API key are for the HTTP API. The VDR connects to PostgreSQL using its server-side URI. When changing the schema of an existing VDR, migrate its data into the new schema before directing traffic to it.
 
 Redeploy after saving runtime variables. Check that `GET /api/health` returns HTTP 200 and `"ok":true`, log in, then upload and download a disposable PDF. Set `MAX_UPLOAD_BYTES` below the deployment's request limit, allowing for multipart overhead. Confirm download size limits too before accepting real documents. PostgreSQL mode reads each stored file into memory and is intended for bounded document sizes. Back up the database and preserve the encryption key in the secret manager.
 

@@ -2,7 +2,7 @@
 const express = require('express');
 const config = require('../config');
 const db = require('../db');
-const { randomToken, hashToken } = require('../services/crypto');
+const { randomToken, hashToken, hashPassword, validatePasswordPolicy } = require('../services/crypto');
 const { audit } = require('../services/audit');
 const { requireAuth, requireAdmin, canManageTarget } = require('../middleware/auth');
 const { isEmail, isNonEmptyString, isRole } = require('../middleware/security');
@@ -15,6 +15,7 @@ function publicUser(u) {
   return {
     id: u.id, email: u.email, fullName: u.full_name, organization: u.organization, role: u.role,
     status: u.status, invitedAt: u.invited_at, lastLoginAt: u.last_login_at, lastLoginIp: u.last_login_ip,
+    passwordManaged: config.isManagedSuperAdmin(u.email),
     totpEnabled: !!u.totp_enabled, accessStartsAt: u.access_starts_at, accessExpiresAt: u.access_expires_at,
     createdAt: u.created_at,
   };
@@ -64,12 +65,37 @@ async function createInvitation(req, res, { email, fullName, organization, role 
   res.status(201).json({ ok: true, expiresAt: expires.toISOString() });
 }
 
+async function createTemporaryAccount(req, res, { email, fullName, organization, role }, password) {
+  if (typeof password !== 'string') return res.status(400).json({ error: 'Temporary password must be a string.' });
+  const errors = validatePasswordPolicy(password);
+  if (password.length > 128) errors.push('Password must be at most 128 characters.');
+  if (errors.length) return res.status(400).json({ error: errors.join(' ') });
+
+  const now = new Date().toISOString();
+  const user = await db.queryOne(
+    `INSERT INTO users (email, password_hash, full_name, organization, role, status, must_change_password, invited_at, created_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, 'active', TRUE, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING RETURNING id`,
+    [email, hashPassword(password), fullName, organization, role, now, req.user.id, now, now]);
+  if (!user) return res.status(409).json({ error: 'A user with this email already exists.' });
+  await audit(req, req.user, 'temporary_password_account_created', {
+    targetType: 'user', targetId: user.id, targetName: email, details: { role },
+  });
+  res.status(201).json({ ok: true, userId: user.id });
+}
+
 router.post('/invite', async (req, res) => {
-  const { email, fullName, organization, role } = req.body || {};
+  const { email, fullName, organization, role, temporaryPassword } = req.body || {};
   if (!isEmail(email)) return res.status(400).json({ error: 'A valid email is required.' });
   if (!isNonEmptyString(fullName, 200)) return res.status(400).json({ error: 'Full name is required.' });
   if (!['ADMIN', 'INVESTOR', 'VIEWER'].includes(role)) return res.status(400).json({ error: 'Role must be ADMIN, INVESTOR or VIEWER.' });
-  await createInvitation(req, res, { email: email.toLowerCase().trim(), fullName: fullName.trim(), organization: (organization || '').trim(), role });
+  const invitee = {
+    email: email.toLowerCase().trim(),
+    fullName: fullName.trim(),
+    organization: typeof organization === 'string' ? organization.trim().slice(0, 200) : '',
+    role,
+  };
+  if (temporaryPassword !== undefined) return createTemporaryAccount(req, res, invitee, temporaryPassword);
+  await createInvitation(req, res, invitee);
 });
 
 router.post('/:id/resend-invitation', async (req, res) => {
@@ -107,6 +133,9 @@ router.post('/:id/reset-access', async (req, res) => {
   const user = await db.queryOne(`SELECT * FROM users WHERE id = ?`, [req.params.id]);
   if (!user) return res.status(404).json({ error: 'User not found.' });
   if (!canManageTarget(req.user, user)) return res.status(403).json({ error: 'You cannot modify a Super Admin.' });
+  if (config.isManagedSuperAdmin(user.email)) {
+    return res.status(403).json({ error: 'This password is managed in the deployment settings.' });
+  }
   await db.query(`DELETE FROM sessions WHERE user_id = ?`, [user.id]);
   await db.query(`UPDATE users SET must_change_password = 1, updated_at = ? WHERE id = ?`, [new Date().toISOString(), user.id]);
   await audit(req, req.user, 'access_reset', { targetType: 'user', targetId: user.id, targetName: user.email });

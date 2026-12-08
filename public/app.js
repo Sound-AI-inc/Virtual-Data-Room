@@ -600,7 +600,12 @@ function modal(html) {
       label.htmlFor = field.id;
     }
   });
-  dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog && dialog.getAttribute('aria-busy') !== 'true') dialog.close();
+  });
+  dialog.addEventListener('cancel', (event) => {
+    if (dialog.getAttribute('aria-busy') === 'true') event.preventDefault();
+  });
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   dialog.showModal();
   return dialog;
@@ -827,7 +832,7 @@ route('investors', async (app) => {
             <button class="btn small" data-perms="${u.id}">Permissions</button>
             ${u.status === 'invited' ? `<button class="btn small" data-resend="${u.id}">Resend</button>` : ''}
             ${u.status === 'suspended' ? `<button class="btn small" data-reactivate="${u.id}">Reactivate</button>` : `<button class="btn small danger" data-suspend="${u.id}">Suspend</button>`}
-            <button class="btn small" data-reset="${u.id}">Reset access</button>
+            ${!u.passwordManaged ? `<button class="btn small" data-reset="${u.id}">Reset access</button>` : ''}
             <button class="btn small" data-edit="${u.id}">Edit</button>
             <button class="btn small danger" data-remove="${u.id}">Remove</button>
           </td></tr>`).join('')}
@@ -845,23 +850,98 @@ route('investors', async (app) => {
 });
 
 function inviteModal() {
-  const m = modal(`<h2>Invite investor</h2><div id="m-msg"></div>
-    <form id="m-form">
+  const dialog = modal(`<h2>Invite investor</h2><div id="m-msg"></div>
+    <form id="m-form" autocomplete="off">
       <label>Full name</label><input name="fullName" required maxlength="200">
       <label>Email</label><input name="email" type="email" required>
       <label>Organization</label><input name="organization" maxlength="200">
       <label>Role</label><select name="role"><option>INVESTOR</option><option>VIEWER</option><option>ADMIN</option></select>
+      <label>Access method</label>
+      <select id="invite-method">
+        <option value="link">Email invitation link</option>
+        <option value="password">Temporary password to share</option>
+      </select>
+      <div id="invite-password" hidden>
+        <label for="temporary-password">Temporary password</label>
+        <div class="credential-field">
+          <input id="temporary-password" name="temporaryPassword" readonly disabled autocomplete="off" spellcheck="false">
+          <button type="button" class="btn" id="generate-password">Generate new</button>
+        </div>
+        <p class="muted">Share the credentials directly with the recipient. They’ll set a new password on first sign-in.</p>
+      </div>
       <div class="row"><button type="button" class="btn" id="m-cancel">Cancel</button><button class="btn primary" type="submit">Send invitation</button></div>
     </form>`);
-  $('#m-cancel').onclick = () => m.close();
-  $('#m-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
+  const form = $('#m-form', dialog);
+  const method = $('#invite-method', dialog);
+  const field = $('#temporary-password', dialog);
+  const submit = $('button[type="submit"]', form);
+  const cancel = $('#m-cancel', dialog);
+  const generate = () => {
+    const bytes = crypto.getRandomValues(new Uint8Array(20));
+    field.value = 'Vd1!' + Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+  };
+  cancel.onclick = () => dialog.close();
+  $('#generate-password', dialog).onclick = generate;
+  method.onchange = () => {
+    const manual = method.value === 'password';
+    $('#invite-password', dialog).hidden = !manual;
+    field.disabled = !manual;
+    if (manual) generate();
+    else field.value = '';
+    submit.textContent = manual ? 'Create account' : 'Send invitation';
+  };
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const body = Object.fromEntries(new FormData(form));
+    const label = submit.textContent;
+    submit.disabled = true;
+    cancel.disabled = true;
+    dialog.setAttribute('aria-busy', 'true');
+    submit.textContent = 'Saving…';
+    $('#m-msg', dialog).innerHTML = '';
     try {
-      await api('/api/users/invite', { method: 'POST', body: Object.fromEntries(fd) });
-      m.close(); render();
-    } catch (err) { $('#m-msg').innerHTML = alertHtml('error', err.message); }
+      await api('/api/users/invite', { method: 'POST', body });
+      if (!dialog.open) return;
+      if (body.temporaryPassword) showInvitationCredentials(dialog, body);
+      else {
+        dialog.close();
+        render();
+      }
+    } catch (error) {
+      if (dialog.open) $('#m-msg', dialog).innerHTML = alertHtml('error', error.message);
+    } finally {
+      dialog.removeAttribute('aria-busy');
+      cancel.disabled = false;
+      submit.disabled = false;
+      submit.textContent = label;
+    }
   });
+}
+
+function showInvitationCredentials(dialog, { email, temporaryPassword }) {
+  const content = $('.modal-content', dialog);
+  content.innerHTML = `<h2 id="dialog-title" tabindex="-1">Account created</h2>
+    <p class="muted">Copy and share these credentials with the recipient. The password is shown here once.</p>
+    <label for="invitation-credentials">Sign-in details</label>
+    <textarea id="invitation-credentials" rows="4" readonly autocomplete="off" spellcheck="false"></textarea>
+    <p id="copy-status" role="status"></p>
+    <div class="row"><button type="button" class="btn" id="copy-credentials">Copy credentials</button>
+    <button type="button" class="btn primary" id="m-close">Done</button></div>`;
+  const credentials = $('#invitation-credentials', dialog);
+  credentials.value = ['Sign in: ' + new URL('/#/login', location.origin).href, 'Email: ' + email, 'Temporary password: ' + temporaryPassword].join('\n');
+  $('#copy-credentials', dialog).onclick = async () => {
+    const status = $('#copy-status', dialog);
+    try {
+      await navigator.clipboard.writeText(credentials.value);
+      status.textContent = 'Copied.';
+    } catch {
+      credentials.select();
+      status.textContent = 'Copy the selected credentials.';
+    }
+  };
+  $('#m-close', dialog).onclick = () => dialog.close();
+  dialog.addEventListener('close', () => { if (state.route === 'investors') render(); }, { once: true });
+  $('#dialog-title', dialog).focus();
 }
 
 async function editUserModal(id) {
@@ -1008,7 +1088,7 @@ route('settings', async (app) => {
           <dt>Name</dt><dd>${esc(state.user.fullName)}</dd><dt>Email</dt><dd>${esc(state.user.email)}</dd>
           <dt>Role</dt><dd>${esc(state.user.role)}</dd><dt>2FA</dt><dd>${state.user.totpEnabled ? 'enabled' : 'not enabled'} ${state.user.totpEnabled ? `<button class="btn small danger" id="two-factor-disable">Disable</button>` : `<button class="btn small" id="two-factor-setup">Set up 2FA</button>`}</dd>
         </dl>
-        <div style="margin-top:12px"><a class="btn" href="#/change-password">Change password</a></div>
+        ${state.user.passwordManaged ? '<p class="muted">The deployment settings manage this password.</p>' : '<div style="margin-top:12px"><a class="btn" href="#/change-password">Change password</a></div>'}
         <div id="two-factor-box"></div></div>
         ${isAdm ? `<div class="card"><h3>Document watermarking</h3><div id="wm-msg"></div>
         <form id="wm-form">

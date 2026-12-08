@@ -61,10 +61,16 @@ const config = {
 
   // Initial super-admin password. NEVER committed to the repo; set via deployment secret.
   initialAdminPassword: optional('VDR_INITIAL_ADMIN_PASSWORD', null),
+  managedSuperAdminPassword: optional('VDR_SUPER_ADMIN_PASSWORD', null),
+  superAdminEmail: 'soundai.inc@gmail.com',
+  isManagedSuperAdmin(email) {
+    return Boolean(config.managedSuperAdminPassword && email === config.superAdminEmail);
+  },
 
   // Database: set DATABASE_URL=postgres://user:pass@host:5432/vdr to use PostgreSQL.
   // Otherwise a local SQLite file is used (development / single-node).
   databaseUrl: optional('DATABASE_URL', null),
+  databaseSchema: optional('DATABASE_SCHEMA', null),
   sqlitePath: optional('SQLITE_PATH', path.join(ROOT, 'data', 'vdr.db')),
 
   storageBackend,
@@ -127,6 +133,12 @@ config.isProd = config.env === 'production';
 config.root = ROOT;
 if (config.databaseUrl && !/^postgres(?:ql)?:\/\//i.test(config.databaseUrl)) {
   throw new Error('DATABASE_URL must use postgres:// or postgresql://.');
+}
+if (config.databaseSchema && !/^[a-z][a-z0-9_]{0,62}$/.test(config.databaseSchema)) {
+  throw new Error('DATABASE_SCHEMA must be a lowercase PostgreSQL identifier.');
+}
+if (config.databaseSchema && !config.databaseUrl) {
+  throw new Error('DATABASE_SCHEMA requires DATABASE_URL.');
 }
 if (!['filesystem', 'postgres'].includes(config.storageBackend)) {
   throw new Error('STORAGE_BACKEND must be filesystem or postgres.');

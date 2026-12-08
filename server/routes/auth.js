@@ -50,6 +50,7 @@ function publicUser(u) {
   return {
     id: u.id, email: u.email, fullName: u.full_name, organization: u.organization,
     role: u.role, status: u.status, mustChangePassword: !!u.must_change_password,
+    passwordManaged: config.isManagedSuperAdmin(u.email),
     totpEnabled: !!u.totp_enabled, accessStartsAt: u.access_starts_at, accessExpiresAt: u.access_expires_at,
   };
 }
@@ -140,6 +141,9 @@ router.post('/change-password', requireAuth, async (req, res) => {
   if (typeof newPassword !== 'string' || !newPassword) return res.status(400).json({ error: 'New password is required.' });
   const user = await db.queryOne(`SELECT * FROM users WHERE id = ?`, [req.user.id]);
   if (!user) return res.status(401).json({ error: 'Authentication required.' });
+  if (config.isManagedSuperAdmin(user.email)) {
+    return res.status(403).json({ error: 'This password is managed in the deployment settings.' });
+  }
   // Always require the current password — including the forced first-login change.
   if (typeof currentPassword !== 'string' || !verifyPassword(currentPassword, user.password_hash)) {
     await audit(req, req.user, 'password_change_failed', { targetType: 'user', targetId: user.id, result: 'failure' });
@@ -164,7 +168,7 @@ router.post('/forgot-password', async (req, res) => {
   if (!isEmail(email)) return generic;
   const normEmail = String(email).toLowerCase().trim();
   const user = await db.queryOne(`SELECT * FROM users WHERE email = ?`, [normEmail]);
-  if (!user || user.status !== 'active') { await generic; return; }
+  if (!user || user.status !== 'active' || config.isManagedSuperAdmin(user.email)) return generic;
   const token = randomToken(32);
   const expires = new Date(Date.now() + config.resetTokenTtlMinutes * 60000);
   await db.query(`INSERT INTO password_resets (user_id, token_hash, expires_at, ip) VALUES (?, ?, ?, ?)`,
@@ -192,7 +196,7 @@ router.post('/reset-password', async (req, res) => {
     return res.status(400).json({ error: 'Reset link is invalid or has expired.' });
   }
   const user = await db.queryOne(`SELECT * FROM users WHERE id = ?`, [row.user_id]);
-  if (!user) return res.status(400).json({ error: 'Reset link is invalid.' });
+  if (!user || config.isManagedSuperAdmin(user.email)) return res.status(400).json({ error: 'Reset link is invalid.' });
   await db.query(`UPDATE users SET password_hash = ?, must_change_password = FALSE, updated_at = ? WHERE id = ?`,
     [hashPassword(password), new Date().toISOString(), user.id]);
   await db.query(`UPDATE password_resets SET used_at = ? WHERE id = ?`, [new Date().toISOString(), row.id]);
@@ -220,14 +224,14 @@ router.post('/invite/:token/accept', async (req, res) => {
   if (!inv || inv.status !== 'pending' || new Date(inv.expires_at) < new Date()) {
     return res.status(404).json({ error: 'Invitation is invalid or has expired.' });
   }
-  const existing = await db.queryOne(`SELECT id FROM users WHERE email = ?`, [inv.email]);
-  if (existing) return res.status(409).json({ error: 'An account already exists for this email.' });
   const now = new Date().toISOString();
-  const { id: userId } = await db.queryOne(
+  const user = await db.queryOne(
     `INSERT INTO users (email, password_hash, full_name, organization, role, status, must_change_password, invited_at, created_by, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'active', FALSE, ?, ?, ?, ?) RETURNING id`,
+     VALUES (?, ?, ?, ?, ?, 'active', FALSE, ?, ?, ?, ?) ON CONFLICT(email) DO NOTHING RETURNING id`,
     [inv.email, hashPassword(password), isNonEmptyString(fullName, 200) ? fullName.trim() : inv.full_name,
      inv.organization, inv.role, now, inv.invited_by, now, now]);
+  if (!user) return res.status(409).json({ error: 'An account already exists for this email.' });
+  const userId = user.id;
   await db.query(`UPDATE invitations SET status = 'accepted', used_at = ? WHERE id = ?`, [now, inv.id]);
   await audit(req, { id: userId, email: inv.email }, 'invitation_accepted', { targetType: 'user', targetId: userId, targetName: inv.email });
   res.status(201).json({ ok: true, userId });

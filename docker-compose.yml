@@ -28,9 +28,11 @@ services:
       BASE_URL: ${BASE_URL:?https://vdr.soundai.example}
       TRUST_PROXY: "true"
       DATABASE_URL: ${DATABASE_URL:-postgres://vdr:${POSTGRES_PASSWORD}@db:5432/vdr}
+      DATABASE_SCHEMA: ${DATABASE_SCHEMA:-}
       SESSION_SECRET: ${SESSION_SECRET:?64 hex chars}
       FILE_ENCRYPTION_KEY: ${FILE_ENCRYPTION_KEY:?64 hex chars}
       VDR_INITIAL_ADMIN_PASSWORD: ${VDR_INITIAL_ADMIN_PASSWORD:-}
+      VDR_SUPER_ADMIN_PASSWORD: ${VDR_SUPER_ADMIN_PASSWORD:-}
       COOKIE_SECURE: "true"
       SMTP_URL: ${SMTP_URL:-}
       MAIL_FROM: ${MAIL_FROM:-SoundAI VDR <no-reply@soundai.example>}
