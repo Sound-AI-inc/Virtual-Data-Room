@@ -7,12 +7,9 @@ Institutional-grade Virtual Data Room for SoundAI's confidential investor due-di
 
 ## Branding
 
-The UI follows **SoundAI Brand Asset Document v1.5** (`SoundAI_Brand_Asset_Document_v1.5.pdf`):
+The UI uses the mark and wordmark embedded in **SoundAI Brand Asset Document v1.5**. The supplied PDF contains raster versions, which are served locally as PNGs. The sign-in screen uses the gradient lockup on Background Dark (`#1C1919`), the workspace uses the white lockup, and the favicon uses the white mark.
 
-- **Logo** — the constructed 5-bar mark (bars 3–4 rotated 8°, height 3.8× bar width) with the 90° **Signal Pink `#FF3C82` → Signal Teal `#A1E7EE`** gradient on the dark surface: `public/logo-icon.svg`, `public/logo-lockup.svg`, `public/logo-icon-white.svg`, gradient favicon. No shadows/strokes/distortion; clear space = 1× bar width.
-- **Color system** — primary surface **Background Dark `#1C1919`**, white ink, pink/teal accents only; gradient reserved for signal-flow accents (primary buttons, stat numerals, the confidentiality strip underline). PDF watermarks are stamped in Signal Pink.
-- **Typography** — geometric sans-serif stack (`Futura / Avenir Next / Century Gothic / Poppins / Segoe UI / system-ui`); uppercase labels with +100–160 tracking for nav, section headers and metadata; monospace strictly for technical values (hex, timestamps, file extensions rendered as chips).
-- **Tone** — minimal, engineered, non-decorative: flat surfaces, 1px hairlines, no shadows, no stock imagery.
+Signal Teal (`#A1E7EE`) identifies primary actions, and Signal Pink (`#FF3C82`) identifies errors and watermarks. DM Sans is served locally under its included Open Font License.
 
 ## Architecture
 

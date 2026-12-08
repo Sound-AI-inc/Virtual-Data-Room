@@ -2,7 +2,7 @@
 /* SoundAI VDR — single-page client. All authorization is enforced server-side;
    this UI only mirrors what the API permits. */
 
-const state = { user: null, route: null, data: {}, csrf: null, sessionToken: null };
+const state = { user: null, route: null, csrf: null, sessionToken: null };
 
 /* ------------------------------- helpers ------------------------------- */
 function csrfToken() {
@@ -30,11 +30,7 @@ async function api(path, opts = {}, _retried = false) {
     await ensureCsrf();
     headers['X-CSRF-Token'] = csrfToken();
   }
-  if (state.sessionToken) {
-    headers['Authorization'] = 'Bearer ' + state.sessionToken;
-    headers['X-Session-Token'] = state.sessionToken;
-  }
-  const res = await fetch(path, { ...opts, method, headers, credentials: 'same-origin' });
+  const res = await fetch(path, { ...opts, method, headers: sessionHeaders(headers), credentials: 'same-origin' });
   let data = null;
   try { data = await res.json(); } catch { /* non-json */ }
   if (res.status === 403 && data && /CSRF/i.test(data.error || '') && !_retried) {
@@ -48,20 +44,45 @@ async function api(path, opts = {}, _retried = false) {
   }
   return data;
 }
+function sessionHeaders(headers = {}) {
+  if (!state.sessionToken) return headers;
+  return { ...headers, Authorization: 'Bearer ' + state.sessionToken, 'X-Session-Token': state.sessionToken };
+}
+
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtBytes = (n) => { if (!n && n !== 0) return ''; const u = ['B','KB','MB','GB']; let i = 0; while (n >= 1024 && i < 3) { n /= 1024; i++; } return `${n.toFixed(i ? 1 : 0)} ${u[i]}`; };
 const fmtDate = (s) => s ? new Date(s).toLocaleString() : '—';
-const FOLDER_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.5 4.5a1 1 0 0 1 1-1h3l1.5 1.8h6.5a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-8z"/></svg>';
-function iconFor(name, mime) {
-  const ext = (name.split('.').pop() || 'file').toLowerCase().slice(0, 4);
-  return `<span class="ext-chip">${esc(ext)}</span>`;
+const iconPaths = {
+  dashboard: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  folder: 'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11H3z',
+  activity: 'M3 12h4l3-6 4 12 3-6h4',
+  settings: 'M4 7h16M4 17h16M8 4v6m8 4v6',
+  investors: 'M16 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2m19 0v-2a4 4 0 0 0-4-4M13 7a3.5 3.5 0 1 0-7 0 3.5 3.5 0 0 0 7 0Zm4-3a3.5 3.5 0 0 1 0 7',
+  key: 'M14 10a5 5 0 1 0-4 4l-6 6H2v-3l6-6m10-4h.01',
+  audit: 'M6 3h9l3 3v15H6zM9 11h6m-6 4h6',
+  shield: 'M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11zM9 12l2 2 4-4',
+  lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 5v2',
+  search: 'M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm-2 4 5 5',
+  chevron: 'm9 5 7 7-7 7',
+  download: 'M12 3v12m-4-4 4 4 4-4M4 17v4h16v-4',
+  upload: 'M12 16V4m-4 4 4-4 4 4M4 17v4h16v-4',
+  plus: 'M12 5v14M5 12h14',
+  close: 'm6 6 12 12M18 6 6 18',
+};
+
+function icon(name) {
+  return `<svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${iconPaths[name]}"/></svg>`;
+}
+function iconFor(name) {
+  const extension = name.split('.').slice(1).pop();
+  return `<span class="ext-chip" aria-hidden="true">${esc(extension?.slice(0, 4) || 'file')}</span>`;
 }
 function pill(status) { return `<span class="pill ${esc(status)}">${esc(status)}</span>`; }
 function levelPill(level) { return `<span class="pill ${esc(level || 'none')}">${esc(level || 'none')}</span>`; }
 
-function alertHtml(type, msg) { return `<div class="alert ${type}">${esc(msg)}</div>`; }
+function alertHtml(type, msg) { return `<div class="alert ${type}" role="${type === 'error' ? 'alert' : 'status'}">${esc(msg)}</div>`; }
 
 /* ------------------------------- router ------------------------------- */
 const routes = {};
@@ -69,8 +90,9 @@ function route(name, fn) { routes[name] = fn; }
 
 async function render() {
   const hash = location.hash.replace(/^#\/?/, '');
-  const [name, ...rest] = hash.split('/');
-  const params = new URLSearchParams(rest.join('?').split('?')[1] || '');
+  const [path, query] = hash.split('?');
+  const [name, ...rest] = path.split('/');
+  const params = new URLSearchParams(query);
   state.route = name || 'dashboard';
   const app = $('#app');
 
@@ -89,30 +111,59 @@ async function render() {
 
 window.addEventListener('hashchange', render);
 
+function navigate(path) {
+  if (location.hash === path) render();
+  else location.hash = path;
+}
+
 /* ------------------------------- auth views ------------------------------- */
 function authShell(title, sub, inner, extra = '') {
   return `
-  <div class="auth-wrap"><div class="auth-card">
-    <div class="brand-lg"><img src="/logo-lockup.svg" alt="SoundAI"></div>
-    <div class="brand-sub">Secure Virtual Data Room</div>
-    <h2>${esc(title)}</h2>
-    <div class="hint">${esc(sub)}</div>
-    <div id="auth-msg"></div>
-    ${inner}
-    ${extra}
-  </div></div>`;
+    <main class="auth-wrap">
+      <div class="auth-layout">
+        <div class="auth-identity">
+          <img class="auth-logo" src="/logo-lockup.png" alt="SoundAI" width="749" height="237">
+          <div>
+            <div class="auth-heading">Virtual Data Room</div>
+            <p class="auth-notice">Confidential. Authorized access only. Activity is logged.</p>
+            <div class="signal-line" aria-hidden="true"></div>
+          </div>
+        </div>
+        <section class="auth-card" aria-labelledby="auth-title">
+          <h1 id="auth-title">${esc(title)}</h1>
+          ${sub ? `<p class="hint">${esc(sub)}</p>` : ''}
+          <div id="auth-msg"></div>
+          ${inner}
+          ${extra ? `<div class="auth-extra">${extra}</div>` : ''}
+        </section>
+      </div>
+    </main>`;
 }
 
 route('login', (app) => {
-  app.innerHTML = authShell('Sign in', 'Confidential — authorized access only. All activity is logged.', `
+  app.innerHTML = authShell('Sign in', 'Use the email address on your invitation.', `
     <form id="login-form">
       <label for="email">Email</label><input id="email" type="email" required autocomplete="username">
-      <label for="password">Password</label><input id="password" type="password" required autocomplete="current-password">
-      <div style="margin-top:16px"><button class="btn primary" style="width:100%" type="submit">Sign in</button></div>
+      <label for="password">Password</label>
+      <div class="password-field">
+        <input id="password" type="password" required autocomplete="current-password">
+        <button class="password-toggle" type="button" id="password-toggle" aria-controls="password" aria-pressed="false">Show</button>
+      </div>
+      <button class="btn primary auth-submit" type="submit">Sign in</button>
     </form>`,
-    `<div style="margin-top:14px;text-align:center"><a href="#/forgot-password">Forgot password?</a></div>`);
+    `<a href="#/forgot-password">Forgot password?</a>`);
+  $('#password-toggle').addEventListener('click', ({ currentTarget: button }) => {
+    const password = $('#password');
+    const show = password.type === 'password';
+    password.type = show ? 'text' : 'password';
+    button.textContent = show ? 'Hide' : 'Show';
+    button.setAttribute('aria-pressed', String(show));
+  });
   $('#login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    const submit = e.submitter;
+    submit.disabled = true;
+    submit.textContent = 'Signing in…';
     $('#auth-msg').innerHTML = '';
     try {
       const r = await api('/api/auth/login', { method: 'POST', body: { email: $('#email').value, password: $('#password').value } });
@@ -122,10 +173,12 @@ route('login', (app) => {
       }
       state.user = r.user;
       if (r.sessionToken) state.sessionToken = r.sessionToken;
-      location.hash = '#/dashboard';
-      render();
+      navigate('#/dashboard');
     } catch (err) {
       $('#auth-msg').innerHTML = alertHtml('error', err.message);
+    } finally {
+      submit.disabled = false;
+      submit.textContent = 'Sign in';
     }
   });
 });
@@ -134,7 +187,7 @@ route('two-factor', (app) => {
   app.innerHTML = authShell('Two-factor authentication', 'Enter the 6-digit code from your authenticator app.', `
     <form id="tf-form">
       <label for="code">Authentication code</label><input id="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" required autocomplete="one-time-code">
-      <div style="margin-top:16px"><button class="btn primary" style="width:100%" type="submit">Verify</button></div>
+      <button class="btn primary auth-submit" type="submit">Verify</button>
     </form>`);
   $('#tf-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -142,7 +195,7 @@ route('two-factor', (app) => {
       const r = await api('/api/auth/login/verify-2fa', { method: 'POST', body: { ticket: state.ticket, code: $('#code').value } });
       state.user = r.user; state.ticket = null;
       if (r.sessionToken) state.sessionToken = r.sessionToken;
-      location.hash = '#/dashboard'; render();
+      navigate('#/dashboard');
     } catch (err) { $('#auth-msg').innerHTML = alertHtml('error', err.message); }
   });
 });
@@ -151,13 +204,17 @@ route('forgot-password', (app) => {
   app.innerHTML = authShell('Reset password', 'We will email a reset link if the account exists.', `
     <form id="fp-form">
       <label for="email">Email</label><input id="email" type="email" required>
-      <div style="margin-top:16px"><button class="btn primary" style="width:100%" type="submit">Send reset link</button></div>
+      <button class="btn primary auth-submit" type="submit">Send reset link</button>
     </form>`,
-    `<div style="margin-top:14px;text-align:center"><a href="#/login">Back to sign in</a></div>`);
+    `<a href="#/login">Back to sign in</a>`);
   $('#fp-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const r = await api('/api/auth/forgot-password', { method: 'POST', body: { email: $('#email').value } });
-    $('#auth-msg').innerHTML = alertHtml('ok', r.message);
+    try {
+      const r = await api('/api/auth/forgot-password', { method: 'POST', body: { email: $('#email').value } });
+      $('#auth-msg').innerHTML = alertHtml('ok', r.message);
+    } catch (err) {
+      $('#auth-msg').innerHTML = alertHtml('error', err.message);
+    }
   });
 });
 
@@ -166,7 +223,7 @@ route('reset-password', (app, params) => {
   app.innerHTML = authShell('Set a new password', 'Choose a strong password (min 12 chars, upper/lower/digit/symbol).', `
     <form id="rp-form">
       <label for="pw">New password</label><input id="pw" type="password" required autocomplete="new-password">
-      <div style="margin-top:16px"><button class="btn primary" style="width:100%" type="submit">Set password</button></div>
+      <button class="btn primary auth-submit" type="submit">Set password</button>
     </form>`);
   $('#rp-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -191,7 +248,7 @@ route('accept-invite', async (app, params) => {
     </div>
     <form id="ai-form">
       <label for="pw">Password</label><input id="pw" type="password" required autocomplete="new-password">
-      <div style="margin-top:16px"><button class="btn primary" style="width:100%" type="submit">Activate account</button></div>
+      <button class="btn primary auth-submit" type="submit">Activate account</button>
     </form>`);
   $('#ai-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -205,11 +262,10 @@ route('accept-invite', async (app, params) => {
 
 route('change-password', (app, params = {}) => {
   app.innerHTML = authShell('Change password', params.forced ? 'For security, you must set a new password before continuing.' : 'Update your password.', `
-    <div id="auth-msg"></div>
     <form id="cp-form">
       <label for="cur">Current password</label><input id="cur" type="password" required autocomplete="current-password">
       <label for="new">New password</label><input id="new" type="password" required autocomplete="new-password">
-      <div style="margin-top:16px"><button class="btn primary" style="width:100%" type="submit">Update password</button></div>
+      <button class="btn primary auth-submit" type="submit">Update password</button>
     </form>`);
   $('#cp-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -217,46 +273,61 @@ route('change-password', (app, params = {}) => {
       await api('/api/auth/change-password', { method: 'POST', body: { currentPassword: $('#cur').value, newPassword: $('#new').value } });
       $('#auth-msg').innerHTML = alertHtml('ok', 'Password updated.');
       state.user.mustChangePassword = false;
-      setTimeout(() => { location.hash = '#/dashboard'; render(); }, 800);
+      setTimeout(() => navigate('#/dashboard'), 800);
     } catch (err) { $('#auth-msg').innerHTML = alertHtml('error', err.message); }
   });
 });
 
 /* ------------------------------- app shell ------------------------------- */
-function navItems() {
-  const items = [['dashboard', 'Dashboard'], ['data-room', 'Data Room'], ['activity', 'Activity'], ['settings', 'Settings']];
-  if (['SUPER_ADMIN', 'ADMIN'].includes(state.user.role)) {
-    items.splice(2, 0, ['investors', 'Investors'], ['permissions', 'Permissions']);
-    items.push(['audit-log', 'Audit Log'], ['security', 'Security']);
-  }
-  return items;
-}
+const isAdmin = () => ['SUPER_ADMIN', 'ADMIN'].includes(state.user?.role);
 
 function shell(active, content) {
   const roleLabel = { SUPER_ADMIN: 'Super Admin', ADMIN: 'Admin', INVESTOR: 'Investor', VIEWER: 'Viewer' }[state.user.role];
+  const navGroup = (label, items) => `<div class="nav-group"><p class="nav-label">${label}</p>${
+    items.map(([routeName, name, symbol]) => `<a href="#/${routeName}"${active === routeName ? ' aria-current="page"' : ''}>${icon(symbol)}${name}</a>`).join('')
+  }</div>`;
   return `
-  <div class="topbar">
-    <div class="brand"><img src="/logo-icon.svg" alt=""><span><span class="wm">SoundAI</span><small>Virtual Data Room</small></span></div>
-    <nav class="nav">${navItems().map(([r, l]) => `<a href="#/${r}" class="${active === r ? 'active' : ''}">${l}</a>`).join('')}</nav>
-    <div class="who"><b>${esc(state.user.fullName)}</b>${roleLabel} · ${esc(state.user.email)}</div>
-    <button class="btn-logout" id="logout-btn">Sign out</button>
-  </div>
-  <div class="banner">Confidential — Sound AI · Authorized access only · All activity is monitored and logged</div>
-  <div class="wrap">${content}</div>`;
+    <div class="workspace">
+      <a class="skip-link" href="#workspace-content">Skip to content</a>
+      <aside class="sidebar">
+        <a class="workspace-brand" href="#/dashboard" aria-label="SoundAI home"><img src="/logo-lockup-white.png" alt="" width="749" height="237"></a>
+        <nav class="nav" aria-label="Main navigation">
+          ${navGroup('Workspace', [['dashboard', 'Overview', 'dashboard'], ['data-room', 'Data Room', 'folder'], ['activity', 'Activity', 'activity'], ['settings', 'Settings', 'settings']])}
+          ${isAdmin() ? navGroup('Administration', [['investors', 'Investors', 'investors'], ['permissions', 'Permissions', 'key'], ['audit-log', 'Audit log', 'audit'], ['security', 'Security', 'shield']]) : ''}
+        </nav>
+        <div class="banner">${icon('lock')}<span>Confidential · Access logged</span></div>
+      </aside>
+      <div class="workspace-main">
+        <header class="workspace-header">
+          <div class="workspace-title">${icon('shield')}<span>Secure workspace</span></div>
+          <div class="account">
+            <div class="who"><b>${esc(state.user.fullName)}</b>${esc(roleLabel)}</div>
+            <button class="btn-logout" type="button" id="logout-btn">Sign out</button>
+          </div>
+        </header>
+        <main class="wrap" id="workspace-content" tabindex="-1">${content}</main>
+      </div>
+    </div>`;
 }
 
 async function logout() {
   try { await api('/api/auth/logout', { method: 'POST' }); } catch {}
-  state.user = null; state.sessionToken = null; location.hash = '#/login'; render();
+  state.user = null; state.sessionToken = null; navigate('#/login');
 }
-document.addEventListener('click', (e) => { if (e.target && e.target.id === 'logout-btn') logout(); });
+document.addEventListener('click', (event) => {
+  if (event.target.closest('#logout-btn')) logout();
+  if (event.target.closest('.skip-link')) {
+    event.preventDefault();
+    $('#workspace-content').focus();
+  }
+});
 
 /* ------------------------------- dashboard ------------------------------- */
 route('dashboard', async (app) => {
   app.innerHTML = shell('dashboard', '<div class="boot">Loading…</div>');
   try {
     const d = await api('/api/dashboard');
-    const isAdm = ['SUPER_ADMIN', 'ADMIN'].includes(state.user.role);
+    const isAdm = isAdmin();
     let adminStats = '';
     if (isAdm) {
       const a = await api('/api/admin/dashboard');
@@ -278,7 +349,7 @@ route('dashboard', async (app) => {
         <div class="card"><h3>Recent downloads</h3>${activityTable(a.recentDownloads)}</div>
       </div>
       <div class="grid cols-2" style="margin-top:16px">
-        <div class="card"><h3>Security events</h3>${activityTable(a.securityEvents, true)}</div>
+        <div class="card"><h3>Security events</h3>${activityTable(a.securityEvents)}</div>
         <div class="card"><h3>Recent sign-ins</h3>${activityTable(a.recentLogins)}</div>
       </div>`;
     }
@@ -286,11 +357,12 @@ route('dashboard', async (app) => {
       ? `<div class="alert info">Access window: ${fmtDate(d.access.startsAt)} → <b>${fmtDate(d.access.expiresAt)}</b>${d.access.windowOk ? '' : ' (expired)'}</div>` : '';
     app.innerHTML = shell('dashboard', `
       <div class="page-head"><div><h1>Welcome, ${esc(state.user.fullName.split(' ')[0])}</h1>
-      <div class="sub">${esc(state.user.organization || state.user.email)} · ${new Date().toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}</div></div></div>
+      <div class="sub">${esc(state.user.organization || state.user.email)}</div></div>
+      <a class="btn primary" href="#/data-room">${icon('folder')} Browse documents</a></div>
       ${accessNote}
       <div class="grid cols-2">
         <div class="card"><h3>Available folders (${d.folders.length})</h3>
-          ${d.folders.length ? `<div style="max-height:280px;overflow:auto">${d.folders.map(f => `<div style="padding:4px 0"><a href="#/data-room/${f.id}">${esc(f.path || f.name)}</a></div>`).join('')}</div>` : '<div class="empty">No folders are shared with you yet.</div>'}
+          ${d.folders.length ? `<ul class="folder-links">${d.folders.map(f => `<li><a href="#/data-room/${f.id}">${icon('folder')}${esc(f.name)}</a></li>`).join('')}</ul>` : '<div class="empty">No folders are shared with you yet.</div>'}
         </div>
         <div class="card"><h3>Recently added documents</h3>
           ${d.recentDocuments.length ? docRows(d.recentDocuments) : '<div class="empty">No documents available.</div>'}
@@ -304,31 +376,35 @@ route('dashboard', async (app) => {
 
 function statCard(v, l) { return `<div class="card"><div class="stat">${esc(String(v))}</div><div class="stat-label">${esc(l)}</div></div>`; }
 
-function activityTable(rows, sec = false) {
+function activityTable(rows) {
   if (!rows || !rows.length) return '<div class="empty">No activity yet.</div>';
-  return `<table class="data"><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Target</th><th>Result</th></tr></thead><tbody>` +
+  return `<div class="table-scroll" tabindex="0" role="region" aria-label="Activity records"><table class="data"><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Target</th><th>Result</th></tr></thead><tbody>` +
     rows.map(r => `<tr>
       <td class="mono">${esc(fmtDate(r.ts))}</td>
       <td>${esc(r.user_email || r.email || '—')}</td>
-      <td>${esc(r.action)}</td>
+      <td>${esc((r.action || r.type || '').replaceAll('_', ' '))}</td>
       <td>${esc(r.target_name || (r.target_type ? r.target_type + ':' + (r.target_id ?? '') : '—'))}</td>
       <td class="${r.result === 'success' ? 'ok-text' : 'danger-text'}">${esc(r.result)}${r.ip ? ' · ' + esc(r.ip) : ''}</td>
-    </tr>`).join('') + '</tbody></table>';
+    </tr>`).join('') + '</tbody></table></div>';
 }
 
 function docRows(docs) {
   return docs.map(d => `
-    <div class="doc-row">
-      <div class="doc-icon">${iconFor(d.name, d.mime_type)}</div>
+    <article class="doc-row">
+      ${iconFor(d.name)}
       <div class="doc-main">
-        <div class="doc-name"><a href="#/data-room/${d.folder_id}" title="Open folder">${esc(d.name)}</a></div>
-        <div class="doc-meta">v${d.current_version || 1} · ${fmtBytes(d.current_size ?? d.size_bytes)} · ${fmtDate(d.updated_at)} · ${esc(d.mime_type)}${d.effective ? ' · ' + levelPill(d.effective) : ''}</div>
+        <h3 class="doc-name">${esc(d.name)}</h3>
+        <div class="doc-meta">${[
+          d.current_version ? 'Version ' + d.current_version : '',
+          fmtBytes(d.current_size ?? d.size_bytes),
+          d.updated_at ? new Date(d.updated_at).toLocaleDateString() : '',
+        ].filter(Boolean).map(esc).join(' · ')}</div>
       </div>
       <div class="doc-actions">
-        <button class="btn small" data-preview="${d.id}">Preview</button>
-        ${['download', 'full'].includes(d.effective) ? `<button class="btn small" data-download="${d.id}">Download</button>` : ''}
+        <button class="btn small" type="button" data-preview="${d.id}" aria-label="Preview ${esc(d.name)}">Preview</button>
+        ${['download', 'full'].includes(d.effective) ? `<button class="btn small icon-button" type="button" data-download="${d.id}" aria-label="Download ${esc(d.name)}" title="Download">${icon('download')}</button>` : ''}
       </div>
-    </div>`).join('');
+    </article>`).join('');
 }
 
 document.addEventListener('click', async (e) => {
@@ -338,72 +414,196 @@ document.addEventListener('click', async (e) => {
   if (dl) return downloadDoc(+dl.dataset.download);
 });
 
+async function getFile(url, signal) {
+  const response = await fetch(url, { headers: sessionHeaders(), signal });
+  if (!response.ok) throw new Error('Could not load the file. Try again.');
+  return response;
+}
+
 async function downloadDoc(id) {
   try {
-    const r = await api(`/api/documents/${id}/download-url`, { method: 'POST' });
-    const a = document.createElement('a');
-    a.href = r.url; a.download = ''; document.body.appendChild(a); a.click(); a.remove();
+    const grant = await api(`/api/documents/${id}/download-url`, { method: 'POST' });
+    const response = await getFile(grant.url);
+    const name = response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1];
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = name ? decodeURIComponent(name) : 'document';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
   } catch (err) { alert(err.message); }
 }
 
 /* ------------------------------- data room ------------------------------- */
 route('data-room', async (app, params, rest) => {
-  const activeFolder = rest[0] ? +rest[0] : null;
-  app.innerHTML = shell('data-room', '<div class="boot">Loading…</div>');
+  const currentHash = location.hash;
+  const activeFolder = Number(rest[0]) || null;
+  app.innerHTML = shell('data-room', '<div class="boot" role="status">Loading documents…</div>');
   try {
-    const [tree, docs] = await Promise.all([api('/api/folders/tree'), api('/api/documents?limit=500')]);
-    state.data.docs = docs.documents;
-    state.data.tags = docs.tags;
-    const isAdm = ['SUPER_ADMIN', 'ADMIN'].includes(state.user.role);
-    const childrenOf = (pid) => tree.folders.filter(f => (f.parent_id || null) === pid || String(f.parent_id || 'null') === String(pid ?? 'null'));
-    const treeHtml = (pid, depth = 0) => childrenOf(pid).map(f => `
-      <div class="tree-item ${f.id === activeFolder ? 'active' : ''}" data-folder="${f.id}" style="margin-left:${depth * 0}px">
-        <span class="tw">${childrenOf(f.id).length ? '▸' : '·'}</span><span class="folder-ic">${FOLDER_SVG}</span><span>${esc(f.name)}</span>
-      </div>
-      <div class="tree-children">${treeHtml(f.id, depth + 1)}</div>`).join('');
-    const folderDocs = activeFolder ? docs.documents.filter(d => d.folder_id === activeFolder) : docs.documents;
-    const folder = tree.folders.find(f => f.id === activeFolder);
+    const scope = new URLSearchParams({ limit: 500 });
+    if (activeFolder) scope.set('folderId', activeFolder);
+    const [{ folders }, initial] = await Promise.all([api('/api/folders/tree'), api('/api/documents?' + scope)]);
+    if (location.hash !== currentHash || !state.user) return;
+
+    const folderById = new Map(folders.map(folder => [folder.id, folder]));
+    const folder = folderById.get(activeFolder);
+    const children = new Map();
+    for (const item of folders) {
+      const parent = folderById.has(item.parent_id) ? item.parent_id : null;
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(item);
+    }
+    const ancestorLinks = [];
+    for (let parent = folderById.get(folder?.parent_id); parent && !ancestorLinks.includes(parent); parent = folderById.get(parent.parent_id)) {
+      ancestorLinks.unshift(parent);
+    }
+    const expandedFolders = new Set([activeFolder, ...ancestorLinks.map(item => item.id)]);
+    const treeHtml = (parent) => (children.get(parent) || []).map(item => {
+      const expanded = expandedFolders.has(item.id);
+      return `<li>
+        <div class="tree-row">
+          <a class="tree-item" href="#/data-room/${item.id}"${item.id === activeFolder ? ' aria-current="page"' : ''}>${icon('folder')}${esc(item.name)}</a>
+          ${children.has(item.id) ? `<button class="folder-expander" type="button" aria-label="${esc(item.name)} subfolders" aria-controls="subfolders-${item.id}" aria-expanded="${expanded}">${icon('chevron')}</button>` : ''}
+        </div>
+        ${children.has(item.id) ? `<ul class="tree-children" id="subfolders-${item.id}"${expanded ? '' : ' hidden'}>${treeHtml(item.id)}</ul>` : ''}
+      </li>`;
+    }).join('');
+    const title = folder?.name || (activeFolder ? 'Folder unavailable' : 'Data Room');
+
     app.innerHTML = shell('data-room', `
-      <div class="page-head"><div><h1>Data Room</h1><div class="sub">${activeFolder ? esc(folder ? folder.path : '') : 'All documents you are authorized to see'} · ${folderDocs.length} document(s)</div></div>
-      ${isAdm ? `<button class="btn primary" id="new-folder-btn">+ New folder</button>` : ''}</div>
-      <div class="toolbar">
-        <input type="search" id="search-box" placeholder="Search file names, descriptions, tags… (results respect your permissions)">
-        <select id="tag-filter"><option value="">All tags</option>${docs.tags.map(t => `<option value="${esc(t.name)}">${esc(t.name)} (${t.count})</option>`).join('')}</select>
-        ${isAdm && activeFolder ? `<button class="btn primary" id="upload-btn">↑ Upload document</button>` : ''}
+      <div class="page-head">
+        <div>
+          ${activeFolder ? `<nav class="breadcrumbs" aria-label="Folder location">
+            <a href="#/data-room">Data Room</a>
+            ${ancestorLinks.map(item => `<span aria-hidden="true">/</span><a href="#/data-room/${item.id}">${esc(item.name)}</a>`).join('')}
+          </nav>` : ''}
+          <h1>${esc(title)}</h1>
+          ${!activeFolder ? '<div class="sub">Browse folders or search your available documents.</div>' : ''}
+        </div>
+        ${isAdmin() ? `<div class="page-actions">
+          <button class="btn" type="button" id="new-folder-btn">${icon('plus')} New folder</button>
+          ${folder ? `<button class="btn primary" type="button" id="upload-btn">${icon('upload')} Upload document</button>` : ''}
+        </div>` : ''}
       </div>
       <div class="dr">
-        <div class="tree">${treeHtml(null) || '<div class="empty">No folders</div>'}</div>
-        <div class="doc-list" id="doc-list">${folderDocs.length ? docRows(folderDocs) : '<div class="empty">No documents here — or none shared with you.</div>'}</div>
+        <aside class="tree-panel" aria-label="Folders">
+          <div class="tree-heading">Folders</div>
+          <button class="btn tree-toggle" type="button" aria-controls="folder-tree" aria-expanded="false">Browse folders ${icon('chevron')}</button>
+          <nav class="tree" id="folder-tree" aria-label="Folder navigation">
+            <a class="tree-item" href="#/data-room"${activeFolder ? '' : ' aria-current="page"'}>${icon('folder')} All documents</a>
+            <ul>${treeHtml(null)}</ul>
+          </nav>
+        </aside>
+        <section class="document-panel" aria-label="Documents">
+          <div class="toolbar">
+            <label class="sr-only" for="search-box">Search documents</label>
+            <div class="search-field">${icon('search')}<input type="search" id="search-box" placeholder="${folder ? 'Search this folder' : 'Search documents'}"></div>
+            <label class="sr-only" for="tag-filter">Filter by tag</label>
+            <select id="tag-filter"><option value="">All tags</option>${initial.tags.map(tag => `<option value="${esc(tag.name)}">${esc(tag.name)} (${esc(tag.count)})</option>`).join('')}</select>
+            <button class="btn" type="button" id="clear-filters" hidden>Clear filters</button>
+          </div>
+          <div class="list-heading"><span>Documents</span><span id="doc-count" role="status"></span></div>
+          <div class="doc-list" id="doc-list"></div>
+        </section>
       </div>
       <div id="modal-root"></div>`);
-    $$('.tree-item').forEach(el => el.addEventListener('click', () => { location.hash = '#/data-room/' + el.dataset.folder; }));
-    $('#tag-filter').addEventListener('change', () => filterDocs());
-    $('#search-box').addEventListener('input', debounce(async () => {
-      const q = $('#search-box').value.trim();
-      if (!q) { $('#doc-list').innerHTML = folderDocs.length ? docRows(folderDocs) : '<div class="empty">No documents.</div>'; return; }
-      const r = await api('/api/dashboard/search?q=' + encodeURIComponent(q));
-      const all = r.documents;
-      $('#doc-list').innerHTML = all.length ? docRows(all) : '<div class="empty">No results you are authorized to see.</div>';
-    }, 300));
-    function filterDocs() {
-      const t = $('#tag-filter').value;
-      const list = t ? state.data.docs.filter(d => (d.tags || []).includes(t)) : folderDocs;
-      $('#doc-list').innerHTML = list.length ? docRows(list) : '<div class="empty">No documents.</div>';
+
+    const folderToggle = $('.tree-toggle');
+    folderToggle.onclick = () => {
+      const open = folderToggle.closest('.tree-panel').classList.toggle('is-open');
+      folderToggle.setAttribute('aria-expanded', String(open));
+    };
+
+    $('#folder-tree').addEventListener('click', (event) => {
+      const button = event.target.closest('.folder-expander');
+      if (!button) return;
+      const branch = document.getElementById(button.getAttribute('aria-controls'));
+      branch.hidden = !branch.hidden;
+      button.setAttribute('aria-expanded', String(!branch.hidden));
+    });
+
+    const docList = $('#doc-list');
+    const count = $('#doc-count');
+    const searchBox = $('#search-box');
+    const tagFilter = $('#tag-filter');
+    const clearFilters = $('#clear-filters');
+    let pendingRequest;
+
+    function showResults(documents, filtered) {
+      count.textContent = `${documents.length} ${documents.length === 1 ? 'document' : 'documents'}`;
+      let empty = 'No documents are available in this view.';
+      if (filtered) empty = 'No matching documents. Try a different search or tag.';
+      docList.innerHTML = documents.length ? docRows(documents) : `<p class="empty">${empty}</p>`;
     }
-    const nf = $('#new-folder-btn');
-    if (nf) nf.addEventListener('click', () => newFolderModal(activeFolder));
-    const ub = $('#upload-btn');
-    if (ub) ub.addEventListener('click', () => uploadModal(activeFolder));
-  } catch (err) { app.innerHTML = shell('data-room', alertHtml('error', err.message)); }
+
+    const update = debounce(async () => {
+      if (!docList.isConnected) return;
+      const q = searchBox.value.trim();
+      const tag = tagFilter.value;
+      clearFilters.hidden = !(q || tag);
+      if (!q && !tag) {
+        docList.removeAttribute('aria-busy');
+        showResults(initial.documents, false);
+        return;
+      }
+
+      const request = new AbortController();
+      pendingRequest = request;
+      const filters = new URLSearchParams(scope);
+      if (q) filters.set('q', q);
+      if (tag) filters.set('tag', tag);
+      docList.setAttribute('aria-busy', 'true');
+      try {
+        const results = await api('/api/documents?' + filters, { signal: request.signal });
+        if (!request.signal.aborted && docList.isConnected) showResults(results.documents, true);
+      } catch (error) {
+        if (!request.signal.aborted && docList.isConnected) {
+          count.textContent = '';
+          docList.innerHTML = alertHtml('error', error.message);
+        }
+      } finally {
+        if (pendingRequest === request) docList.removeAttribute('aria-busy');
+      }
+    }, 220);
+    function scheduleFilters() {
+      pendingRequest?.abort();
+      update();
+    }
+
+    showResults(initial.documents, false);
+    searchBox.addEventListener('input', scheduleFilters);
+    tagFilter.addEventListener('change', scheduleFilters);
+    clearFilters.onclick = () => {
+      searchBox.value = '';
+      tagFilter.value = '';
+      scheduleFilters();
+      searchBox.focus();
+    };
+    $('#new-folder-btn')?.addEventListener('click', () => newFolderModal(folder?.id));
+    $('#upload-btn')?.addEventListener('click', () => uploadModal(folder.id));
+  } catch (err) {
+    if (location.hash === currentHash && state.user) app.innerHTML = shell('data-room', alertHtml('error', err.message));
+  }
 });
 
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 
 function modal(html) {
   const root = $('#modal-root');
-  root.innerHTML = `<div class="modal-bg"><div class="modal">${html}</div></div>`;
-  $('.modal-bg').addEventListener('click', (e) => { if (e.target.classList.contains('modal-bg')) root.innerHTML = ''; });
-  return root;
+  root.innerHTML = `<dialog class="modal" aria-labelledby="dialog-title"><div class="modal-content">${html}</div></dialog>`;
+  const dialog = $('dialog', root);
+  $('h2', dialog).id = 'dialog-title';
+  $$('label:not([for])', dialog).forEach((label, index) => {
+    const field = label.nextElementSibling;
+    if (field?.matches('input, textarea, select')) {
+      field.id ||= 'dialog-field-' + index;
+      label.htmlFor = field.id;
+    }
+  });
+  dialog.addEventListener('click', (event) => { if (event.target === dialog) dialog.close(); });
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.showModal();
+  return dialog;
 }
 
 function newFolderModal(parentId) {
@@ -411,13 +611,13 @@ function newFolderModal(parentId) {
     <form id="m-form"><label>Name</label><input name="name" required maxlength="200">
     <label>Description</label><textarea name="description" rows="2"></textarea>
     <div class="row"><button type="button" class="btn" id="m-cancel">Cancel</button><button class="btn primary" type="submit">Create</button></div></form>`);
-  $('#m-cancel').onclick = () => m.innerHTML = '';
+  $('#m-cancel').onclick = () => m.close();
   $('#m-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     try {
       await api('/api/folders', { method: 'POST', body: { name: fd.get('name'), description: fd.get('description'), parentId } });
-      m.innerHTML = ''; render();
+      m.close(); render();
     } catch (err) { $('#m-msg').innerHTML = alertHtml('error', err.message); }
   });
 }
@@ -432,123 +632,180 @@ function uploadModal(folderId) {
       <label>Tags (comma separated)</label><input name="tags" placeholder="confidential, financial">
       <div class="row"><button type="button" class="btn" id="m-cancel">Cancel</button><button class="btn primary" type="submit">Upload securely</button></div>
     </form>`);
-  $('#m-cancel').onclick = () => m.innerHTML = '';
+  $('#m-cancel').onclick = () => m.close();
   $('#m-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     fd.append('folderId', folderId);
+    const submit = e.submitter;
+    submit.disabled = true;
+    submit.textContent = 'Uploading…';
     try {
       await api('/api/documents/upload', { method: 'POST', body: fd });
-      m.innerHTML = ''; render();
-    } catch (err) { $('#m-msg').innerHTML = alertHtml('error', err.message); }
+      m.close();
+      render();
+    } catch (err) {
+      if (m.open) $('#m-msg', m).innerHTML = alertHtml('error', err.message);
+    } finally {
+      submit.disabled = false;
+      submit.textContent = 'Upload securely';
+    }
   });
 }
 
 /* ------------------------------- preview ------------------------------- */
-let pdfDoc = null;
 async function openPreview(docId) {
-  try {
-    const r = await api(`/api/documents/${docId}/preview-url`, { method: 'POST' });
-    const meta = await api(`/api/documents/${docId}/versions`);
-    const doc = meta.document;
-    const wm = await api('/api/admin/settings').then(s => s.watermark).catch(() => null);
-    const wmLines = wm ? [wm.text, state.user.fullName, state.user.email, new Date().toISOString()].filter((x, i) => wm.enabled && [true, wm.includeInvestor, wm.includeEmail, wm.includeTimestamp][i]) : [];
-    const mime = r.mime || doc.mime_type;
-    let body = '';
-    if (mime === 'application/pdf') {
-      body = `<div class="preview-body" id="pv-body"><div class="boot" style="color:#9aa3b5">Rendering PDF…</div></div>`;
-      showPreview(doc, r.url, body, wmLines, 'pdf');
-    } else if (mime.startsWith('image/')) {
-      body = `<div class="preview-body"><div class="pdf-page-wrap" style="box-shadow:none"><img class="img-preview" src="${r.url}"><div class="wm-layer">${wmSpan(wmLines)}</div></div></div>`;
-      showPreview(doc, r.url, body, wmLines, 'image');
-    } else if (mime === 'text/plain' || mime === 'text/csv') {
-      const txt = await (await fetch(r.url)).text();
-      body = `<div class="preview-body"><div class="text-preview">${esc(txt.slice(0, 200000))}<div class="wm-layer">${wmSpan(wmLines)}</div></div></div>`;
-      showPreview(doc, r.url, body, wmLines, 'text');
-    } else {
-      body = `<div class="preview-body"><div class="card" style="max-width:520px;text-align:center">
-        <p style="font-size:15px">Preview is not available for <b>${esc(mime)}</b> files.</p>
-        <p class="muted">Use the secure download button instead. The file is served via a short-lived signed URL and watermarked where supported.</p>
-        <button class="btn primary" id="pv-download">Download securely</button></div></div>`;
-      showPreview(doc, r.url, body, wmLines, 'none');
-      $('#pv-download').onclick = () => downloadDoc(docId);
-    }
-  } catch (err) { alert(err.message); }
-}
-function wmSpan(lines) {
-  if (!lines || !lines.length) return '';
-  return `<span style="font-size:22px">${lines.map(esc).join('<br>')}</span>`;
-}
-function showPreview(doc, url, bodyHtml, wmLines, kind) {
+  if ($('#pv')) return;
   document.body.insertAdjacentHTML('beforeend', `
-    <div class="preview-overlay" id="pv">
-      <div class="preview-bar">
-        <span class="mono" style="color:var(--teal);font-size:10px;letter-spacing:.14em">SECURE</span><div class="title">${esc(doc.name)} — secure preview (v${doc.current_version_id ? '' : ''}${esc(String(doc.current_version || ''))})</div>
-        ${kind === 'pdf' ? `
-          <button class="btn small" id="pv-prev">‹ Prev</button>
-          <span class="mono" id="pv-page">—</span>
-          <button class="btn small" id="pv-next">Next ›</button>
-          <button class="btn small" id="pv-zoom-out">−</button>
-          <span class="mono" id="pv-zoom">100%</span>
-          <button class="btn small" id="pv-zoom-in">+</button>
-          <input id="pv-search" placeholder="Search in document…" style="width:180px">
-        ` : ''}
-        <button class="btn small" id="pv-dl">Download</button>
-        <button class="btn small" id="pv-close">✕ Close</button>
-      </div>
-      ${bodyHtml}
-    </div>`);
-  $('#pv-close').onclick = () => { $('#pv').remove(); pdfDoc = null; };
-  $('#pv-dl').onclick = () => downloadDoc(doc.id);
-  if (kind === 'pdf') renderPdf(url, wmLines);
+    <dialog class="preview-overlay" id="pv" aria-labelledby="preview-title">
+      <header class="preview-bar">
+        <h2 class="title" id="preview-title">Document preview</h2>
+        <div class="preview-control">
+          <button class="btn small" type="button" id="pv-dl" hidden>${icon('download')} Download</button>
+          <button class="btn small" type="button" id="pv-close">${icon('close')} Close</button>
+        </div>
+      </header>
+      <div class="preview-tools" hidden></div>
+      <div class="preview-body"><div class="boot" role="status">Loading preview…</div></div>
+    </dialog>`);
+  const dialog = $('#pv');
+  const body = $('.preview-body', dialog);
+  const requests = new AbortController();
+  let objectUrl;
+  let pdfTask;
+  $('#pv-close', dialog).onclick = () => dialog.close();
+  dialog.addEventListener('close', () => {
+    requests.abort();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    if (pdfTask) void pdfTask.destroy().catch(() => {});
+    dialog.remove();
+  }, { once: true });
+  dialog.showModal();
+  try {
+    const preview = await api(`/api/documents/${docId}/preview-url`, { method: 'POST', signal: requests.signal });
+    if (!dialog.open) return;
+    $('#preview-title', dialog).textContent = `${preview.name} · Version ${preview.version}`;
+    const download = $('#pv-dl', dialog);
+    download.hidden = !preview.canDownload;
+    download.onclick = () => downloadDoc(docId);
+    const lines = preview.watermarkLines;
+    if (preview.mime === 'application/pdf') {
+      if (!window.pdfjsLib) throw new Error('The PDF viewer is unavailable.');
+      pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js';
+      pdfTask = pdfjsLib.getDocument({
+        url: preview.url,
+        httpHeaders: sessionHeaders(),
+        isEvalSupported: false,
+      });
+      await renderPdf(dialog, await pdfTask.promise, lines);
+    } else if (preview.mime.startsWith('image/')) {
+      const response = await getFile(preview.url, requests.signal);
+      const blob = await response.blob();
+      if (!dialog.open) return;
+      objectUrl = URL.createObjectURL(blob);
+      body.innerHTML = `<div class="pdf-page-wrap"><img class="img-preview" alt="${esc(preview.name)}" src="${esc(objectUrl)}">${wmHtml(lines)}</div>`;
+    } else if (['text/plain', 'text/csv'].includes(preview.mime)) {
+      const response = await getFile(preview.url, requests.signal);
+      const content = await response.text();
+      if (!dialog.open) return;
+      body.innerHTML = `<div class="text-preview">${esc(content.slice(0, 200000))}${wmHtml(lines)}</div>`;
+    } else {
+      const note = preview.canDownload ? 'Use Download to open this file.' : 'You have view-only access to this file.';
+      body.innerHTML = `<div class="empty"><strong>Preview unavailable for this file type.</strong><br>${note}</div>`;
+    }
+  } catch (err) {
+    if (dialog.open) body.innerHTML = alertHtml('error', err.message);
+  }
 }
 
-async function renderPdf(url, wmLines) {
-  if (!window.pdfjsLib) { $('#pv-body').innerHTML = '<div class="empty">PDF renderer unavailable.</div>'; return; }
-  pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js';
-  const body = $('#pv-body');
-  let zoom = 1.0, pageNum = 1, textItems = [];
-  pdfDoc = await pdfjsLib.getDocument(url).promise;
-  async function renderPage(n) {
-    pageNum = Math.max(1, Math.min(n, pdfDoc.numPages));
-    body.innerHTML = '';
-    const page = await pdfDoc.getPage(pageNum);
-    const viewport = page.getViewport({ scale: zoom * (window.devicePixelRatio > 1 ? 1.4 : 1) });
-    const canvas = document.createElement('canvas');
-    canvas.width = viewport.width; canvas.height = viewport.height;
-    const wrap = document.createElement('div');
-    wrap.className = 'pdf-page-wrap';
-    wrap.style.width = viewport.width / (window.devicePixelRatio > 1 ? 1.4 : 1) + 'px';
-    const wm = document.createElement('div');
-    wm.className = 'wm-layer';
-    wm.innerHTML = wmSpan(wmLines);
-    wrap.appendChild(canvas); wrap.appendChild(wm);
-    body.appendChild(wrap);
-    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-    const tc = await page.getTextContent();
-    textItems = tc.items.map(i => i.str);
-    $('#pv-page').textContent = `Page ${pageNum} / ${pdfDoc.numPages}`;
-  }
-  await renderPage(1);
-  $('#pv-prev').onclick = () => renderPage(pageNum - 1);
-  $('#pv-next').onclick = () => renderPage(pageNum + 1);
-  $('#pv-zoom-in').onclick = () => { zoom = Math.min(2.5, zoom + 0.2); renderPage(pageNum); $('#pv-zoom').textContent = Math.round(zoom * 100) + '%'; };
-  $('#pv-zoom-out').onclick = () => { zoom = Math.max(0.5, zoom - 0.2); renderPage(pageNum); $('#pv-zoom').textContent = Math.round(zoom * 100) + '%'; };
-  $('#pv-search').addEventListener('input', debounce(() => {
-    const q = $('#pv-search').value.toLowerCase();
-    const hit = textItems.findIndex(t => t.toLowerCase().includes(q));
-    if (q && hit >= 0) { /* simple highlight: jump to page containing term */ }
-    if (q) {
-      // find first page containing the term
-      (async () => {
-        for (let p = 1; p <= pdfDoc.numPages; p++) {
-          const pg = await pdfDoc.getPage(p);
-          const tc = await pg.getTextContent();
-          if (tc.items.some(i => i.str.toLowerCase().includes(q))) { renderPage(p); return; }
-        }
-      })();
+function wmHtml(lines) {
+  return lines?.length ? `<div class="wm-layer" aria-hidden="true"><span>${lines.map(esc).join('<br>')}</span></div>` : '';
+}
+
+async function renderPdf(dialog, pdf, lines) {
+  if (!dialog.open) return;
+  const body = $('.preview-body', dialog);
+  const tools = $('.preview-tools', dialog);
+  tools.innerHTML = `
+    <div class="preview-control" aria-label="Page controls">
+      <button class="btn small icon-button" type="button" id="pv-prev" aria-label="Previous page">‹</button>
+      <span class="mono" id="pv-page" role="status"></span>
+      <button class="btn small icon-button" type="button" id="pv-next" aria-label="Next page">›</button>
+    </div>
+    <div class="preview-control" aria-label="Zoom controls">
+      <button class="btn small icon-button" type="button" id="pv-zoom-out" aria-label="Zoom out">−</button>
+      <button class="btn small" type="button" id="pv-fit">Fit page</button>
+      <button class="btn small icon-button" type="button" id="pv-zoom-in" aria-label="Zoom in">+</button>
+    </div>
+    <label class="sr-only" for="pv-search">Find in PDF</label>
+    <input type="search" id="pv-search" placeholder="Find in PDF">
+    <span class="muted" id="pv-search-status" role="status"></span>`;
+  tools.hidden = false;
+  const prev = $('#pv-prev', dialog);
+  const next = $('#pv-next', dialog);
+  const searchBox = $('#pv-search', dialog);
+  const status = $('#pv-search-status', dialog);
+  let pageNumber = 1;
+  let zoom = 1;
+  let revision = 0;
+
+  async function drawPage(requested) {
+    const current = ++revision;
+    pageNumber = Math.max(1, Math.min(requested, pdf.numPages));
+    prev.disabled = pageNumber === 1;
+    next.disabled = pageNumber === pdf.numPages;
+    $('#pv-page', dialog).textContent = `${pageNumber} / ${pdf.numPages}`;
+    try {
+      const page = await pdf.getPage(pageNumber);
+      if (!dialog.open || current !== revision) return;
+      const initialWidth = page.getViewport({ scale: 1 }).width;
+      const fit = Math.min(1, Math.max(1, body.clientWidth - 28) / initialWidth);
+      const scale = fit * zoom;
+      const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      const viewport = page.getViewport({ scale: scale * pixelRatio });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.ceil(viewport.width);
+      canvas.height = Math.ceil(viewport.height);
+      canvas.style.width = viewport.width / pixelRatio + 'px';
+      canvas.style.height = viewport.height / pixelRatio + 'px';
+      await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+      if (!dialog.open || current !== revision) return;
+      const wrap = document.createElement('div');
+      wrap.className = 'pdf-page-wrap';
+      wrap.append(canvas);
+      wrap.insertAdjacentHTML('beforeend', wmHtml(lines));
+      body.replaceChildren(wrap);
+      body.scrollTo(0, 0);
+    } catch (err) {
+      if (dialog.open && current === revision) body.innerHTML = alertHtml('error', err.message);
     }
-  }, 400));
+  }
+  prev.onclick = () => drawPage(pageNumber - 1);
+  next.onclick = () => drawPage(pageNumber + 1);
+  $('#pv-fit', dialog).onclick = () => { zoom = 1; drawPage(pageNumber); };
+  $('#pv-zoom-out', dialog).onclick = () => { zoom = Math.max(.5, zoom - .25); drawPage(pageNumber); };
+  $('#pv-zoom-in', dialog).onclick = () => { zoom = Math.min(3, zoom + .25); drawPage(pageNumber); };
+  searchBox.addEventListener('input', debounce(async () => {
+    const value = searchBox.value.trim().toLowerCase();
+    status.textContent = '';
+    if (!value || !dialog.open) return;
+    const searching = () => dialog.open && searchBox.value.trim().toLowerCase() === value;
+    try {
+      for (let number = 1; number <= pdf.numPages && searching(); number++) {
+        const page = await pdf.getPage(number);
+        const content = await page.getTextContent();
+        if (searching() && content.items.map(item => item.str).join(' ').toLowerCase().includes(value)) {
+          status.textContent = 'Found on page ' + number;
+          drawPage(number);
+          return;
+        }
+      }
+      if (searching()) status.textContent = 'No matches';
+    } catch (err) {
+      if (searching()) status.textContent = 'Search failed.';
+    }
+  }, 260));
+  await drawPage(1);
 }
 
 /* ------------------------------- investors ------------------------------- */
@@ -559,7 +816,7 @@ route('investors', async (app) => {
     app.innerHTML = shell('investors', `
       <div class="page-head"><div><h1>Investors & Users</h1><div class="sub">${users.length} account(s) · deny-by-default access</div></div>
       <button class="btn primary" id="invite-btn">+ Invite investor</button></div>
-      <div class="card"><table class="data">
+      <div class="card table-scroll" tabindex="0" role="region" aria-label="Investor accounts"><table class="data">
         <thead><tr><th>Name</th><th>Email</th><th>Organization</th><th>Role</th><th>Status</th><th>Invited</th><th>Last login</th><th>Access window</th><th></th></tr></thead>
         <tbody>${users.map(u => `<tr>
           <td><b>${esc(u.fullName)}</b></td><td>${esc(u.email)}</td><td>${esc(u.organization || '—')}</td>
@@ -596,13 +853,13 @@ function inviteModal() {
       <label>Role</label><select name="role"><option>INVESTOR</option><option>VIEWER</option><option>ADMIN</option></select>
       <div class="row"><button type="button" class="btn" id="m-cancel">Cancel</button><button class="btn primary" type="submit">Send invitation</button></div>
     </form>`);
-  $('#m-cancel').onclick = () => m.innerHTML = '';
+  $('#m-cancel').onclick = () => m.close();
   $('#m-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     try {
       await api('/api/users/invite', { method: 'POST', body: Object.fromEntries(fd) });
-      m.innerHTML = ''; render();
+      m.close(); render();
     } catch (err) { $('#m-msg').innerHTML = alertHtml('error', err.message); }
   });
 }
@@ -619,7 +876,7 @@ async function editUserModal(id) {
       <label>Access expiration (optional)</label><input name="accessExpiresAt" type="datetime-local" value="${dt(user.accessExpiresAt)}">
       <div class="row"><button type="button" class="btn" id="m-cancel">Cancel</button><button class="btn primary" type="submit">Save</button></div>
     </form>`);
-  $('#m-cancel').onclick = () => m.innerHTML = '';
+  $('#m-cancel').onclick = () => m.close();
   $('#m-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -627,7 +884,7 @@ async function editUserModal(id) {
       fullName: fd.get('fullName'), organization: fd.get('organization'), role: fd.get('role'),
       accessStartsAt: fd.get('accessStartsAt') || null, accessExpiresAt: fd.get('accessExpiresAt') || null,
     };
-    try { await api('/api/users/' + id, { method: 'PATCH', body }); m.innerHTML = ''; render(); }
+    try { await api('/api/users/' + id, { method: 'PATCH', body }); m.close(); render(); }
     catch (err) { $('#m-msg').innerHTML = alertHtml('error', err.message); }
   });
 }
@@ -649,7 +906,7 @@ async function permsModal(userId) {
       ${permissions.map(p => `<tr><td>${p.folder_id ? 'folder' : 'document'}</td><td>${esc(p.folder_name || p.document_name || '#' + (p.folder_id || p.document_id))}</td><td>${levelPill(p.level)}</td>
       <td><button class="btn small danger" data-revoke="${p.id}">Revoke</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">No explicit grants — access is denied everywhere.</div>'}</div>
     <div class="row"><button class="btn" id="m-close">Close</button></div>`);
-  $('#m-close').onclick = () => m.innerHTML = '';
+  $('#m-close').onclick = () => m.close();
   $('#grant-folder').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -686,7 +943,7 @@ route('permissions', async (app) => {
 route('activity', async (app) => {
   app.innerHTML = shell('activity', '<div class="boot">Loading…</div>');
   try {
-    const isAdm = ['SUPER_ADMIN', 'ADMIN'].includes(state.user.role);
+    const isAdm = isAdmin();
     const { logs, total } = await api('/api/audit?limit=200');
     app.innerHTML = shell('activity', `
       <div class="page-head"><div><h1>Activity</h1><div class="sub">${isAdm ? 'Complete audit trail' : 'Your activity'} · ${total} event(s)</div></div>
@@ -704,7 +961,7 @@ route('audit-log', async (app) => {
       <div class="grid cols-2">
         <div class="card"><h3>Security events</h3>
           ${counts.length ? `<p>${counts.map(c => `<span class="tag">${esc(c.type)}: ${c.c}</span>`).join('')}</p>` : ''}
-          ${activityTable(events, true)}</div>
+          ${activityTable(events)}</div>
         <div class="card"><h3>Full audit trail</h3>${activityTable(logs)}</div>
       </div>`);
   } catch (err) { app.innerHTML = shell('audit-log', alertHtml('error', err.message)); }
@@ -734,7 +991,7 @@ route('security', async (app) => {
           ${sec.lockouts.length ? `<table class="data"><thead><tr><th>Key</th><th>Attempts</th><th>Locked until</th></tr></thead><tbody>${sec.lockouts.map(l => `<tr><td class="mono">${esc(l.key)}</td><td>${l.attempts}</td><td class="mono">${esc(fmtDate(l.locked_until))}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">No active lockouts.</div>'}</div>
       </div>
       <h2 class="section">Recent security events</h2>
-      <div class="card">${activityTable(events, true)}</div>`);
+      <div class="card">${activityTable(events)}</div>`);
   } catch (err) { app.innerHTML = shell('security', alertHtml('error', err.message)); }
 });
 
@@ -742,18 +999,17 @@ route('security', async (app) => {
 route('settings', async (app) => {
   app.innerHTML = shell('settings', '<div class="boot">Loading…</div>');
   try {
-    const isAdm = ['SUPER_ADMIN', 'ADMIN'].includes(state.user.role);
-    const s = await api('/api/admin/settings');
-    const wm = s.watermark;
+    const isAdm = isAdmin();
+    const wm = isAdm ? (await api('/api/admin/settings')).watermark : null;
     app.innerHTML = shell('settings', `
       <div class="page-head"><div><h1>Settings</h1><div class="sub">Account security & data-room configuration</div></div>
       <div class="grid cols-2">
         <div class="card"><h3>My account</h3><dl class="kv">
           <dt>Name</dt><dd>${esc(state.user.fullName)}</dd><dt>Email</dt><dd>${esc(state.user.email)}</dd>
-          <dt>Role</dt><dd>${esc(state.user.role)}</dd><dt>2FA</dt><dd>${state.user.totpEnabled ? 'enabled' : 'not enabled'} ${state.user.totpEnabled ? `<button class="btn small danger" id="2fa-disable">Disable</button>` : `<button class="btn small" id="2fa-setup">Set up 2FA</button>`}</dd>
+          <dt>Role</dt><dd>${esc(state.user.role)}</dd><dt>2FA</dt><dd>${state.user.totpEnabled ? 'enabled' : 'not enabled'} ${state.user.totpEnabled ? `<button class="btn small danger" id="two-factor-disable">Disable</button>` : `<button class="btn small" id="two-factor-setup">Set up 2FA</button>`}</dd>
         </dl>
         <div style="margin-top:12px"><a class="btn" href="#/change-password">Change password</a></div>
-        <div id="2fa-box"></div></div>
+        <div id="two-factor-box"></div></div>
         ${isAdm ? `<div class="card"><h3>Document watermarking</h3><div id="wm-msg"></div>
         <form id="wm-form">
           <label><input type="checkbox" name="enabled" ${wm.enabled ? 'checked' : ''} style="width:auto"> Enable watermark on previews & PDF downloads</label>
@@ -767,21 +1023,21 @@ route('settings', async (app) => {
         </form></div>` : ''}
       </div>
       ${isAdm ? `<h2 class="section">Access analytics (last 30 days)</h2><div id="analytics"></div>` : ''}`);
-    const su = $('#2fa-setup');
+    const su = $('#two-factor-setup');
     if (su) su.onclick = async () => {
       const r = await api('/api/auth/2fa/setup', { method: 'POST' });
-      $('#2fa-box').innerHTML = `<div class="alert info">Scan this QR or enter the secret in your authenticator app, then confirm with a code.
+      $('#two-factor-box').innerHTML = `<div class="alert info">Scan this QR or enter the secret in your authenticator app, then confirm with a code.
         ${r.qr ? `<div style="text-align:center;margin:8px"><img src="${r.qr}" width="160"></div>` : ''}
         <div class="mono" style="word-break:break-all">${esc(r.secret)}</div>
-        <form id="2fa-confirm" style="margin-top:8px"><label>6-digit code</label><input name="code" inputmode="numeric" maxlength="6" required>
+        <form id="two-factor-confirm" style="margin-top:8px"><label>6-digit code</label><input name="code" inputmode="numeric" maxlength="6" required>
         <button class="btn primary" style="margin-top:8px">Confirm & enable 2FA</button></form></div>`;
-      $('#2fa-confirm').addEventListener('submit', async (e) => {
+      $('#two-factor-confirm').addEventListener('submit', async (e) => {
         e.preventDefault();
         try { await api('/api/auth/2fa/confirm', { method: 'POST', body: { code: new FormData(e.target).get('code') } }); location.hash = '#/settings'; render(); }
         catch (err) { alert(err.message); }
       });
     };
-    const dis = $('#2fa-disable');
+    const dis = $('#two-factor-disable');
     if (dis) dis.onclick = async () => {
       const pw = prompt('Enter your current password to disable 2FA:');
       if (!pw) return;
@@ -827,6 +1083,6 @@ route('settings', async (app) => {
     const r = await api('/api/auth/me');
     state.user = r.user;
   } catch { state.user = null; }
-  if (!location.hash) location.hash = '#/dashboard';
-  render();
+  if (!location.hash) navigate('#/dashboard');
+  else render();
 })();

@@ -111,29 +111,25 @@ async function visibleDocuments(user, { folderId = null, tag = null, q = null } 
   const where = ['d.deleted_at IS NULL'];
   const params = [];
   if (folderId) { where.push('d.folder_id = ?'); params.push(folderId); }
-  if (q) {
-    where.push(`(LOWER(d.name) LIKE ? OR LOWER(d.description) LIKE ? OR LOWER(d.original_name) LIKE ?)`);
-    params.push(`%${q.toLowerCase()}%`, `%${q.toLowerCase()}%`, `%${q.toLowerCase()}%`);
+  if (tag) {
+    where.push(`EXISTS (SELECT 1 FROM document_tags dt JOIN tags t ON t.id = dt.tag_id
+      WHERE dt.document_id = d.id AND LOWER(t.name) = LOWER(?))`);
+    params.push(tag);
   }
-  let sql = `SELECT d.*, v.version_number AS current_version, v.id AS current_version_id, v.size_bytes AS current_size, v.checksum_sha256 AS current_checksum
+  if (q) {
+    where.push(`(LOWER(d.name) LIKE ? OR LOWER(d.description) LIKE ? OR LOWER(d.original_name) LIKE ?
+      OR EXISTS (SELECT 1 FROM document_tags dt JOIN tags t ON t.id = dt.tag_id
+        WHERE dt.document_id = d.id AND LOWER(t.name) LIKE ?))`);
+    const needle = '%' + q.toLowerCase() + '%';
+    params.push(needle, needle, needle, needle);
+  }
+  const sql = `SELECT d.*, v.version_number AS current_version, v.id AS current_version_id, v.size_bytes AS current_size, v.checksum_sha256 AS current_checksum
              FROM documents d
              LEFT JOIN document_versions v ON v.id = d.current_version_id
              WHERE ${where.join(' AND ')} ORDER BY d.updated_at DESC`;
-  let docs = await db.query(sql, params);
+  const docs = await db.query(sql, params);
   if (isAdmin(user)) return docs.map(d => ({ ...d, effective: 'full' }));
-  const w = checkAccessWindow(user);
-  if (!w.ok) return [];
-  if (tag) {
-    docs = await db.query(
-      `SELECT d.*, v.version_number AS current_version, v.id AS current_version_id, v.size_bytes AS current_size, v.checksum_sha256 AS current_checksum
-       FROM documents d
-       JOIN document_tags dt ON dt.document_id = d.id
-       JOIN tags t ON t.id = dt.tag_id
-       LEFT JOIN document_versions v ON v.id = d.current_version_id
-       WHERE d.deleted_at IS NULL AND LOWER(t.name) = LOWER(?)` + (folderId ? ' AND d.folder_id = ?' : '') + (q ? ' AND (LOWER(d.name) LIKE ? OR LOWER(d.description) LIKE ?)' : '') + ' ORDER BY d.updated_at DESC',
-      [...( [tag] ), ...(folderId ? [folderId] : []), ...(q ? [`%${q.toLowerCase()}%`, `%${q.toLowerCase()}%`] : [])]
-    );
-  }
+  if (!checkAccessWindow(user).ok) return [];
   const out = [];
   for (const d of docs) {
     const level = await documentLevel(user, d);

@@ -58,11 +58,11 @@ router.get('/', async (req, res) => {
     tag: tag || null,
     q: q || null,
   });
-  docs = docs.slice(0, Math.min(+limit || 200, 500));
-  const tags = await db.query(
+  docs = docs.slice(0, Math.max(1, Math.min(+limit || 200, 500)));
+  const ids = docs.map(doc => doc.id);
+  const tags = ids.length ? await db.query(
     `SELECT t.name, COUNT(*) AS count FROM document_tags dt JOIN tags t ON t.id = dt.tag_id
-     JOIN documents d ON d.id = dt.document_id
-     WHERE d.deleted_at IS NULL GROUP BY t.name ORDER BY t.name`);
+     WHERE dt.document_id IN (${ids.map(() => '?').join(', ')}) GROUP BY t.name ORDER BY t.name`, ids) : [];
   res.json({ documents: docs, tags });
 });
 
@@ -236,7 +236,16 @@ router.post('/:id/preview-url', async (req, res) => {
   const { doc, version } = ctx;
   const token = storage.signFileGrant({ documentId: doc.id, versionId: version.id, userId: req.user.id, mode: 'preview', ttlSeconds: 600 });
   await audit(req, req.user, 'document_preview', { targetType: 'document', targetId: doc.id, targetName: doc.name, details: { version: version.version_number } });
-  res.json({ url: `/api/documents/file/${doc.id}/${version.id}/preview?token=${encodeURIComponent(token)}`, expiresIn: 600, mime: doc.mime_type });
+  const cfg = await watermark.getWatermarkConfig();
+  res.json({
+    url: `/api/documents/file/${doc.id}/${version.id}/preview?token=${encodeURIComponent(token)}`,
+    expiresIn: 600,
+    mime: doc.mime_type,
+    name: doc.name,
+    version: version.version_number,
+    canDownload: canDownload(ctx.level),
+    watermarkLines: cfg.enabled ? watermark.watermarkLines(cfg, req.user) : [],
+  });
 });
 
 router.post('/:id/download-url', async (req, res) => {
