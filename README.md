@@ -65,7 +65,7 @@ Run the security test suite (starts from a fresh DB):
 VDR_INITIAL_ADMIN_PASSWORD='...' bash scripts/e2e-test.sh   # 49 checks
 ```
 
-## Vercel container deployment
+## Vercel deployment
 
 In **Project Settings → Environment Variables**, add these values to the Production or Preview environment used by the deployment.
 
@@ -83,6 +83,8 @@ In **Project Settings → Environment Variables**, add these values to the Produ
 | `TRUST_PROXY` | `true` when requests reach the container through one trusted proxy hop that sets the forwarded client IP |
 
 Generate each new cryptographic secret independently with `openssl rand -hex 32`. Put values in Vercel runtime environment variables. The container listens on the injected `PORT`, with `8443` as the fallback. Uploaded files are staged in the system temp directory. Keep Preview on a separate database when it uses a different URL or test data.
+
+The Vercel Node builder uses the Express handler exported by `server/index.js` and includes the frontend from `public/`. Docker builds the Vite version from those same assets and starts Express as a standalone server.
 
 In Supabase, use **Connect → Session pooler** to obtain the PostgreSQL connection URI for `DATABASE_URL`. Configure TLS as specified by the provider. The project HTTPS URL and publishable API key are for the HTTP API. The VDR connects to PostgreSQL using its server-side URI. When changing the schema of an existing VDR, migrate its data into the new schema before directing traffic to it.
 

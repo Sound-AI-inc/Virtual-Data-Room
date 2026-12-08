@@ -52,12 +52,17 @@ async function init(seed) {
       onConnect: schema ? client => client.query('SET search_path TO ' + schema) : undefined,
     });
     pgPool.on('error', error => console.error('[db] idle PostgreSQL connection failed:', error.code || error.name));
-    await tx(async conn => {
-      await conn.query('SELECT pg_advisory_xact_lock(76538421)');
-      if (schema) await conn.query('CREATE SCHEMA IF NOT EXISTS ' + schema);
-      await runMigrationsPg(conn);
-      await seed(conn);
-    });
+    try {
+      await tx(async conn => {
+        await conn.query('SELECT pg_advisory_xact_lock(76538421)');
+        if (schema) await conn.query('CREATE SCHEMA IF NOT EXISTS ' + schema);
+        await runMigrationsPg(conn);
+        await seed(conn);
+      });
+    } catch (error) {
+      await pgPool.end();
+      throw error;
+    }
     console.log('[db] connected to PostgreSQL');
   } else {
     driver = 'sqlite';
@@ -65,10 +70,15 @@ async function init(seed) {
     const fs = require('fs');
     fs.mkdirSync(require('path').dirname(config.sqlitePath), { recursive: true });
     sqlite = new Database(config.sqlitePath);
-    sqlite.pragma('journal_mode = WAL');
-    sqlite.pragma('foreign_keys = ON');
-    runMigrationsSqlite();
-    await tx(seed);
+    try {
+      sqlite.pragma('journal_mode = WAL');
+      sqlite.pragma('foreign_keys = ON');
+      runMigrationsSqlite();
+      await tx(seed);
+    } catch (error) {
+      sqlite.close();
+      throw error;
+    }
     console.log('[db] connected to SQLite at ' + config.sqlitePath);
   }
 }
