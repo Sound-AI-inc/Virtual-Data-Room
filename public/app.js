@@ -659,6 +659,26 @@ function uploadModal(folderId) {
 }
 
 /* ------------------------------- preview ------------------------------- */
+let pdfLibrary;
+
+function loadPdfLibrary() {
+  pdfLibrary ||= new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = '/vendor/pdfjs/pdf.min.js';
+    const fail = () => {
+      script.remove();
+      reject(new Error('The PDF viewer is unavailable. Try opening the file again.'));
+    };
+    script.onload = () => window.pdfjsLib ? resolve(window.pdfjsLib) : fail();
+    script.onerror = fail;
+    document.head.append(script);
+  }).catch(error => {
+    pdfLibrary = null;
+    throw error;
+  });
+  return pdfLibrary;
+}
+
 async function openPreview(docId) {
   if ($('#pv')) return;
   document.body.insertAdjacentHTML('beforeend', `
@@ -695,7 +715,8 @@ async function openPreview(docId) {
     download.onclick = () => downloadDoc(docId);
     const lines = preview.watermarkLines;
     if (preview.mime === 'application/pdf') {
-      if (!window.pdfjsLib) throw new Error('The PDF viewer is unavailable.');
+      const pdfjsLib = await loadPdfLibrary();
+      if (!dialog.open) return;
       pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js';
       pdfTask = pdfjsLib.getDocument({
         url: preview.url,
@@ -1158,11 +1179,18 @@ route('settings', async (app) => {
 
 /* ------------------------------- boot ------------------------------- */
 (async function boot() {
-  await ensureCsrf();
   try {
     const r = await api('/api/auth/me');
     state.user = r.user;
-  } catch { state.user = null; }
+  } catch (error) {
+    state.user = null;
+    if (!error.status || error.status >= 500) {
+      $('#app').innerHTML = authShell('Data room unavailable', 'Try again in a moment.',
+        '<button type="button" class="btn primary auth-submit" id="retry-startup">Retry</button>');
+      $('#retry-startup').onclick = () => location.reload();
+      return;
+    }
+  }
   if (!location.hash) navigate('#/dashboard');
   else render();
 })();

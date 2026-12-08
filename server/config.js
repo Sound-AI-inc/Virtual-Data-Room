@@ -41,7 +41,11 @@ const missing = [
 if (missing.length) {
   throw new Error(`Missing required environment variables: ${missing.join(', ')} (see .env.example)`);
 }
-const storageBackend = optional('STORAGE_BACKEND', 'filesystem');
+const serverless = process.env.VDR_SERVERLESS === '1';
+const vercelHost = process.env.VERCEL_ENV === 'production'
+  ? optional('VERCEL_PROJECT_PRODUCTION_URL', optional('VERCEL_URL'))
+  : optional('VERCEL_URL');
+const storageBackend = optional('STORAGE_BACKEND', serverless ? 'postgres' : 'filesystem');
 
 const config = {
   env: optional('NODE_ENV', 'development'),
@@ -49,7 +53,9 @@ const config = {
   host: optional('HOST', '0.0.0.0'),
 
   // Public base URL (used for invitation / reset links). Must be HTTPS in production.
-  baseUrl: optional('BASE_URL', `http://localhost:${intEnv('PORT', 8443)}`),
+  baseUrl: optional('BASE_URL', serverless && vercelHost
+    ? 'https://' + vercelHost
+    : `http://localhost:${intEnv('PORT', 8443)}`),
 
   // Session cookie signing / HMAC secret for signed file URLs. Min 32 chars.
   sessionSecret,
@@ -142,6 +148,9 @@ if (config.databaseSchema && !config.databaseUrl) {
 }
 if (!['filesystem', 'postgres'].includes(config.storageBackend)) {
   throw new Error('STORAGE_BACKEND must be filesystem or postgres.');
+}
+if (serverless && config.storageBackend !== 'postgres') {
+  throw new Error('Set STORAGE_BACKEND=postgres in the Vercel function environment.');
 }
 if (config.storageBackend === 'postgres' && !config.databaseUrl) {
   throw new Error('STORAGE_BACKEND=postgres requires DATABASE_URL.');

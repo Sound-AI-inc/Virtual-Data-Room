@@ -84,11 +84,13 @@ In **Project Settings → Environment Variables**, add these values to the Produ
 
 Generate each new cryptographic secret independently with `openssl rand -hex 32`. Put values in Vercel runtime environment variables. The container listens on the injected `PORT`, with `8443` as the fallback. Uploaded files are staged in the system temp directory. Keep Preview on a separate database when it uses a different URL or test data.
 
-The Vercel Node builder uses the Express handler exported by `server/index.js` and includes the frontend from `public/`. Docker builds the Vite version from those same assets and starts Express as a standalone server.
+Vercel builds the shared static UI with Vite and serves the files directly. The Node function at `server/vercel.js` handles API requests and the PDF viewer dependencies. PostgreSQL file storage is the default for this function. Docker builds the same UI and starts Express as a standalone server.
 
 In Supabase, use **Connect → Session pooler** to obtain the PostgreSQL connection URI for `DATABASE_URL`. Configure TLS as specified by the provider. The project HTTPS URL and publishable API key are for the HTTP API. The VDR connects to PostgreSQL using its server-side URI. When changing the schema of an existing VDR, migrate its data into the new schema before directing traffic to it.
 
 Redeploy after saving runtime variables. Check that `GET /api/health` returns HTTP 200 and `"ok":true`, log in, then upload and download a disposable PDF. Set `MAX_UPLOAD_BYTES` below the deployment's request limit, allowing for multipart overhead. Confirm download size limits too before accepting real documents. PostgreSQL mode reads each stored file into memory and is intended for bounded document sizes. Back up the database and preserve the encryption key in the secret manager.
+
+An HTTP 503 from `/api/health` indicates that the API could not start or that its database is unavailable. Look for a `[startup]` or `[health]` entry in the Vercel runtime logs for that request.
 
 Transferring existing files requires a separate migration. The PostgreSQL backend can read older filesystem documents if their original volume is mounted at `STORAGE_DIR`. If the new host has no volume, migrate those files and verify them before switching traffic.
 

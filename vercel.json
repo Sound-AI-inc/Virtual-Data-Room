@@ -1,15 +1,34 @@
 {
   "version": 2,
   "builds": [
+    { "src": "package.json", "use": "@vercel/static-build", "config": { "outputDirectory": "dist/client" } },
     {
-      "src": "server/index.js",
+      "src": "server/vercel.js",
       "use": "@vercel/node",
       "config": {
-        "includeFiles": ["public/**", "server/db/*.sql", "node_modules/pdfjs-dist/legacy/**"]
+        "includeFiles": ["server/db/*.sql", "node_modules/pdfjs-dist/legacy/**"]
       }
     }
   ],
   "routes": [
-    { "src": "/(.*)", "dest": "/server/index.js" }
+    { "src": "/api(?:/.*)?", "dest": "/server/vercel.js" },
+    { "src": "/vendor/pdfjs/.*", "dest": "/server/vercel.js" },
+    {
+      "src": "/.*",
+      "headers": {
+        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self' blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Cross-Origin-Resource-Policy": "same-origin",
+        "Strict-Transport-Security": "max-age=31536000; includeSubDomains; preload"
+      },
+      "continue": true
+    },
+    { "src": "/favicon\\.ico", "dest": "/logo-icon-white.png" },
+    { "handle": "filesystem" },
+    { "src": "/.*", "dest": "/index.html" }
   ]
 }

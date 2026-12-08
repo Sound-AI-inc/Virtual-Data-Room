@@ -72,15 +72,13 @@ app.use('/api', async (req, res, next) => {
     await ensureDb();
     next();
   } catch (error) {
-    next(error);
+    console.error('[startup] Database unavailable:', error.code || error.message);
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(503).json({ error: 'The data room is temporarily unavailable.' });
   }
 });
-app.use(express.json({ limit: '1mb' }));
-app.use(express.urlencoded({ extended: true, limit: '1mb' }));
-app.use(cookieParser());
-app.use(apiLimiter);
-app.use(loadSession);
-app.use(csrfProtection);
+app.use('/api', express.json({ limit: '1mb' }), express.urlencoded({ extended: true, limit: '1mb' }),
+  cookieParser(), apiLimiter, loadSession, csrfProtection);
 
 // API routes
 app.use('/api/auth', authRoutes);
@@ -102,6 +100,7 @@ app.use('/vendor/pdfjs/web', express.static(path.join(pdfjsPath, 'legacy', 'web'
 const clientDir = path.join(__dirname, '..', 'dist', 'client');
 const publicDir = path.join(__dirname, '..', 'public');
 const staticDir = config.isProd && fs.existsSync(clientDir) ? clientDir : publicDir;
+app.get('/favicon.ico', (req, res) => res.redirect('/logo-icon-white.png'));
 app.use(express.static(staticDir, { index: 'index.html', maxAge: 0 }));
 
 // SPA fallback (client-side routes)
